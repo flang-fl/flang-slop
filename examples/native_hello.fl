@@ -1,0 +1,12 @@
+fn double(value: i32) -> i32 {
+    value * 2
+}
+
+comp main = fn(io: PC_IO) -> i32 {
+    pc_print(io, "hello from flang\n");
+    double(21)
+}
+
+comp build = comp fn() {
+    register_pc_entry(main);
+}

@@ -28,3 +28,5 @@ In each `XXX_<question>.md` file, `# Answers` contains distinct possible answers
 Please find original sources (for example, but not limited to, papers on ocaml and co.) and link them in the Research part of each question
 and in the process of working on solving a question you should find original sources and summarize the relevant parts for me (when needed) and give me relevant examples in my languages' syntax.
 The tentative name of the language is flang but is subject to change.
+
+When implementing the compiler or related tooling, include a useful Rust crate for the task unless an existing dependency already serves the same purpose.

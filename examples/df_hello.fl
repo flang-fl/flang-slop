@@ -1,0 +1,13 @@
+fn greet(player: DF_PLAYER) {
+    df_send_message(player, "Hello, world!");
+}
+
+comp on_join = fn(player: DF_PLAYER) {
+    if 6 * 7 == 42 {
+        greet(player);
+    };
+}
+
+comp build = comp fn() {
+    register_df_handler("player_join", on_join);
+}

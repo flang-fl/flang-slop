@@ -3,4 +3,19 @@ name = "flang-design"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "flang"
+path = "src/main.rs"
+
 [dependencies]
+clap = "=4.5.54"
+num-bigint = "=0.4.8"
+cranelift-codegen = "=0.136.2"
+cranelift-frontend = "=0.136.2"
+cranelift-module = "=0.136.2"
+cranelift-object = "=0.136.2"
+cranelift-native = "=0.136.2"
+tempfile = "=3.27.0"
+serde_json = "1.0.154"
+flate2 = "1.1.11"
+base64 = "0.23.1"

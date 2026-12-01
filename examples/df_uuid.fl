@@ -1,0 +1,8 @@
+fn on_join() {
+    let uuid = #dfir game_value "UUID" args();
+    #dfir player_action "SendMessage" args("Your UUID:", uuid) tags(..default);
+}
+
+comp build = comp fn() {
+    register_df_handler("player:Join", on_join);
+}

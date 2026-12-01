@@ -1,0 +1,7 @@
+fn double(value: i32) -> i32 {
+    value * 2
+}
+
+fn broken() -> i32 {
+    double(true)
+}

@@ -4,6 +4,8 @@ How should flang request that an `if` condition be evaluated during compilation?
 
 In [Question 015, answer A](015_Runtime_control_of_comptime_state.md), a runtime condition may not control a `comp mut` update, while a compile-time condition may. The spelling below is provisional. Whether a compile-time `if` can also introduce declarations at file scope is a separate question.
 
+This question concerns code that can run at runtime. Inside a `comp fn`, ordinary `if` already executes during compilation and does not need a separate compile-time marker; see [Question 065](065_Program_entrypoints.md).
+
 # Research
 
 - [Zig language reference: compile-time expressions](https://ziglang.org/documentation/master/#Compile-Time-Expressions) — `comptime` can force an expression, including its control flow, to be evaluated during compilation; a runtime-dependent condition then produces an error. The reference also says Zig implicitly inlines an `if` whose condition is known at compile time.

@@ -1,0 +1,13 @@
+fn show_double_health(health: DfNum) {
+    let doubled = health * df_num(2);
+    #dfir player_action "SendMessage" args("Double health:", doubled) tags(..default);
+}
+
+fn on_right_click() {
+    let health = #dfir game_value "Current Health" args();
+    show_double_health(health);
+}
+
+comp build = comp fn() {
+    register_df_handler("player:RightClick", on_right_click);
+}

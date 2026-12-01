@@ -34,23 +34,41 @@ Source files define functions; a build or embedding host names which ones become
 
 ## D. One compile-time build entry registers target runtime entries
 
-A designated root file has a compile-time entry function, provisionally named `build`. The compiler invokes it with a build context containing the selected target and configuration authority. Its calls register functions as PC runtime entry points or DiamondFire event handlers. The registered functions are referenced as values at compile time; they run later on the target when invoked. Imported libraries do not run their own build entries merely because they are imported.
+A designated root file has a compile-time entry function, provisionally named `build`. Its binding is known during compilation, and its function value is callable only during compilation. The compiler invokes it and makes the selected target and configuration authority available to it. Its calls register functions as PC runtime entry points or DiamondFire event handlers. The registered functions are referenced as values at compile time; they run later on the target when invoked. Imported libraries do not run their own build entries merely because they are imported.
 
 ```flang
-comp fn build(ctx: BuildContext) {
-    comp if ctx.target == .pc {
-        ctx.runtime_entry(pc_main)
-    } else if ctx.target == .diamondfire {
-        ctx.on(.player_join, on_player_join)
-    }
+comp build = comp fn() {
+    // Inspect the compiler-provided target and register runtime entries here.
 }
 
 fn pc_main(io: PC_IO) { /* runtime PC code */ }
 fn on_player_join(event: PlayerJoin, game: DfGame) { /* DF runtime code */ }
 ```
 
-The names, signatures, configuration API, number of artifacts per invocation, and event schema remain open. The compiler must distinguish executing `build` from invoking a registered runtime function, and track external inputs consumed by `build` as in [Question 066](066_Comptime_external_inputs.md). Registration can make a call graph root for target code generation; generic entries may need specialization before registration.
+The user also proposed this **conceptual, unselected** refinement, in which the compiler passes a target-specific context and an annotation identifies the entry:
+
+```flang
+@BuildEntrypoint
+comp build = comp fn(ctx: BuildContext) {
+    match ctx {
+        .DiamondFire(df) => {
+            df.register(.PlotStartUp, main);
+        }
+        .Native(nt) => {
+            nt.register_main(main);
+        }
+    }
+}
+
+comp main = fn() {
+    // Runtime code.
+}
+```
+
+This would make the available target capabilities explicit through the `ctx` variant and keep ordinary `main` as a compile-time-known function value that runs later. Because `build` is a `comp fn`, ordinary `if` or `match` in its body executes during compilation; it needs no extra `comp` marker. The annotation, `BuildContext` shape, variant names, `match` syntax, event names, and registration methods are possibilities, not settled syntax or APIs. The current prototype's zero-argument build function and compiler intrinsics are provisional implementation choices.
+
+The outer `comp` marks the binding as compile-time-known; this is also useful for ordinary function bindings whose functions may run at runtime. The inner `comp fn` marks this particular function as compile-time-only. Whether `build` receives compiler context as a parameter or obtains it another way remains open. The compiler must distinguish executing `build` from invoking a registered runtime function, and track external inputs consumed by `build` as in [Question 066](066_Comptime_external_inputs.md). Registration can make a call graph root for target code generation; generic entries may need specialization before registration.
 
 # Selected answer
 
-D, with qualification: a designated compile-time entry function is invoked by the compiler with a build context. It can configure target-specific build behavior and register runtime entry functions, including PC process startup and DiamondFire event handlers. The name `build`, root-file convention, exact context API, registration syntax, and artifact multiplicity remain open. A registered runtime function is not executed during registration.
+D, with qualification: the build entry is a compile-time-known binding to a compile-time-only function, sketched as `comp build = comp fn(...) { ... }`. Ordinary `if` or `match` inside a `comp fn` executes during compilation. The compiler invokes `build` and makes build context available so it can configure target-specific behavior and register runtime entry functions, including PC process startup and DiamondFire event handlers. Passing a `BuildContext` parameter with target-specific variants is a proposed refinement, not yet selected. How context is supplied, whether an annotation identifies the entry, the name `build`, root-file convention, exact context API, registration syntax, and artifact multiplicity remain open. A registered runtime function is not executed during registration.

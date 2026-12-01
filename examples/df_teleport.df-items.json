@@ -1,0 +1,8 @@
+[
+  {
+    "event": "player:RightClick",
+    "give_command": "/give @s minecraft:ender_chest[minecraft:custom_data={PublicBukkitValues:{\"hypercube:codetemplatedata\":'{\"author\":\"flang\",\"code\":\"H4sIAAAAAAAC/7VRsW4CMQz9FeQ5A63UqspYpC7dUNWlQsg93CMiJVHiUo5T/h0nd6AT3MDCZPv52X62W/i2rtpE0F8tYMXGbUHD3NRrnllTbUABhlrSLRim38xbJNUVCZF2tGXhmJUEHZjUoNEHWfIu8EibzsvIChlLJr52bX/QRlIgQYa94WoNeqpgD/pBTAP6JRv8L+ghoyn1InKRgh2FWBRMBY/WcfGuR44JPe3mLTYUlj1FgfM99y3LE4CxluidyE9mfyHIJSZzx1hY6XyTZaaNKnp8vqekT5Iiw81tUp7S8K2Xc4bvXaQjdFaR9DQCAAA=\",\"name\":\"flang: player:RightClick\",\"version\":1}'}},minecraft:custom_name='{\"italic\":false,\"text\":\"flang: player:RightClick\"}']",
+    "item_nbt": "{components:{\"minecraft:custom_data\":{PublicBukkitValues:{\"hypercube:codetemplatedata\":'{\"author\":\"flang\",\"code\":\"H4sIAAAAAAAC/7VRsW4CMQz9FeQ5A63UqspYpC7dUNWlQsg93CMiJVHiUo5T/h0nd6AT3MDCZPv52X62W/i2rtpE0F8tYMXGbUHD3NRrnllTbUABhlrSLRim38xbJNUVCZF2tGXhmJUEHZjUoNEHWfIu8EibzsvIChlLJr52bX/QRlIgQYa94WoNeqpgD/pBTAP6JRv8L+ghoyn1InKRgh2FWBRMBY/WcfGuR44JPe3mLTYUlj1FgfM99y3LE4CxluidyE9mfyHIJSZzx1hY6XyTZaaNKnp8vqekT5Iiw81tUp7S8K2Xc4bvXaQjdFaR9DQCAAA=\",\"name\":\"flang: player:RightClick\",\"version\":1}'}},\"minecraft:custom_name\":'{\"italic\":false,\"text\":\"flang: player:RightClick\"}'},count:1,id:\"minecraft:ender_chest\"}",
+    "name": "player:RightClick"
+  }
+]

@@ -15,9 +15,17 @@
 
 - Compile-time code may access host facilities available to the compiler, perform observable I/O and other side effects, and let external events affect compilation. Compile-time computation is not required to be pure or reproducible. The host API, caching rules, and optional dependency tracking remain open. [Question 066, answer B with qualification](066_Comptime_external_inputs.md)
 
-- A designated compile-time entry function receives a compiler-provided build context and registers the runtime entry functions for the selected target, such as PC startup or DiamondFire event handlers. Registering a function does not execute it at compile time. The compile-time entry's name and registration API remain open. [Question 065, answer D with qualification](065_Program_entrypoints.md)
+- The build entry is a compile-time-known binding to a compile-time-only function, sketched as `comp build = comp fn(...) { ... }`: the outer `comp` governs the binding, while `comp fn` governs when the function may be called. Ordinary `if` or `match` inside a `comp fn` executes during compilation without an extra marker. The compiler makes build context available to it so it can register runtime entry functions for the selected target, such as PC startup or DiamondFire event handlers. Registering a function does not execute it at compile time. How build context is supplied, the entry's final name, and the registration API remain open. [Question 065, answer D with qualification](065_Program_entrypoints.md)
+
+- A named struct type is declared with a compile-time binding, `comp Name = struct { field: Type, ... }`. Named-field values use `Name { field = value, ... }`. Type identity and an expected-type-inferred `.{ ... }` shorthand remain open. [Question 076, answer B with qualification](076_Struct_declaration_and_construction_syntax.md)
 
 - An ordinary flang operation has the same meaning wherever it is supported. A target or the compile-time evaluator may reject an unavailable operation with a compile-time error, and target-specific compile-time branches may select alternatives. DiamondFire also has native primitive families, provisionally including `DfString`, `DfVector`, and `DfNum`; their final names, semantics, and conversions remain open. [Question 064, answer B with qualification](064_Cross_target_semantics.md); [Question 036](036_DiamondFire_native_types.md)
+
+- DiamondFire code generation uses a low-level DF IR that can represent actions, argument items, tags, and default tags. The current backend's hardcoded action construction will be moved onto that IR. A source form such as `#dfir` is provisional. [Question 069, answer B with qualification](069_DiamondFire_low_level_IR.md)
+
+- A DiamondFire player wrapper, provisionally `Player` or `DfPlayer`, is implemented in the DF standard library around a `DfString` UUID. Its operations select the player, perform the action, and reset selection; an optimizer may remove redundant selection operations while preserving behavior. The current `DF_PLAYER` compiler type is provisional. [Question 070, answer B with qualification](070_DiamondFire_player_representation.md)
+
+- DiamondFire event types are zero-sized structs defined in the DF standard library and passed to handlers. Event operations, including cancellation where supported, are functions on these values that lower to DF actions. Event lifetimes, data access, and final registration syntax remain open; string event registration in the prototype is provisional. [Question 072, answer B with qualification](072_DiamondFire_event_types.md)
 
 - Ordinary output uses an explicit capability passed from an entry point or embedding host to functions that need it. A debug-output operation, provisionally `debug_print`, is a narrow exception that can produce diagnostic output without an explicit output parameter in builds where it is enabled. Its name, destination, build setting, and argument rules remain open. [Question 062, answer B with qualification](062_External_capabilities.md); [Question 063, answer B with qualification](063_Debug_output_capability.md)
 
@@ -143,5 +151,14 @@
 - [065: How does each execution setting enter flang code?](065_Program_entrypoints.md)
 - [066: What external inputs may compile-time code read?](066_Comptime_external_inputs.md)
 - [067: When may compile-time execution be skipped or cached?](067_Comptime_execution_and_caching.md)
+- [068: Can a compile-time template select named fields from a runtime record?](068_Comptime_named_interpolation.md)
+- [069: How should DiamondFire actions be represented before template serialization?](069_DiamondFire_low_level_IR.md)
+- [070: How should the DF standard library represent and select a player?](070_DiamondFire_player_representation.md)
+- [071: Can DiamondFire-targeted global state rely on atomic actions?](071_DiamondFire_global_state_and_atomicity.md)
+- [072: How should DiamondFire event types work?](072_DiamondFire_event_types.md)
+- [073: How should DiamondFire locations work?](073_DiamondFire_locations.md)
+- [074: How should DiamondFire sounds work?](074_DiamondFire_sounds.md)
+- [075: How should DiamondFire game values work?](075_DiamondFire_game_values.md)
+- [076: How are struct types declared and named-field values constructed?](076_Struct_declaration_and_construction_syntax.md)
 
 Decisions made in the question files will be reflected here as the language takes shape.

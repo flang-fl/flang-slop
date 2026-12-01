@@ -1,0 +1,7 @@
+fn on_click() {
+    #dfir player_action "Teleport" args(df_location(10, 80, 10)) tags(..default);
+}
+
+comp build = comp fn() {
+    register_df_handler("player:RightClick", on_click);
+}

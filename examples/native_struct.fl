@@ -1,0 +1,24 @@
+comp Pair = struct {
+    left: i32,
+    right: i32,
+}
+
+fn sum(pair: Pair) -> i32 {
+    pair.left + pair.right
+}
+
+fn make_pair() -> Pair {
+    Pair { right = 2, left = 40 }
+}
+
+fn main() -> i32 {
+    let pair = make_pair();
+    sum(pair)
+}
+
+comp build = comp fn() {
+    if sum(Pair { left = 6, right = 7 }) != 13 {
+        fail_build("struct fields changed during compile-time evaluation");
+    };
+    register_pc_entry(main);
+}

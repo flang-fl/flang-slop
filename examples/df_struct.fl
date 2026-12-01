@@ -1,0 +1,20 @@
+comp Snapshot = struct {
+    uuid: DfString,
+    health: DfNum,
+}
+
+fn show(snapshot: Snapshot) {
+    #dfir player_action "SendMessage" args("UUID:", snapshot.uuid, "Health:", snapshot.health) tags("Text Value Merging" = "Add spaces", ..default);
+}
+
+fn on_right_click() {
+    let snapshot = Snapshot {
+        health = #dfir game_value "Current Health" args(),
+        uuid = #dfir game_value "UUID" args(),
+    };
+    show(snapshot);
+}
+
+comp build = comp fn() {
+    register_df_handler("player:RightClick", on_right_click);
+}
