@@ -1,8 +1,0 @@
-[
-  {
-    "event": "player:Sneak",
-    "give_command": "/give @s minecraft:ender_chest[minecraft:custom_data={PublicBukkitValues:{\"hypercube:codetemplatedata\":'{\"author\":\"flang\",\"code\":\"H4sIAAAAAAAC/62Su47CMBBFf8XrOsVqtbsFHeUWaRZEgxAa4sFY+BHZEwSK8u/YMUQRD4mCyvO4uvdYmpZvtKv2gU+WLYeKlLN8wmcWYc8LDl7GTcsVoUmSVVdkfdTgAS1FjRKxycOuGHugFSWGABIfOOUqTQQQpNeCwWs0683Z1jvDaIcsmzLRmPojpuRMOqb4A/rQB37GedCO+ure/gnX9Te1hhP69UVVcFdf5P8oGw0+jghk7KdaSWsSXekEDjAbvU77hzxfv+8EmgrBQg0VhoFpjkdiC9ANshK9VFa+xvXzTq65b3Ag+rM79IrYjE46gr5E892Nz+s2Z3xmq+4M43BWQrcCAAA=\",\"name\":\"flang: player:Sneak\",\"version\":1}'}},minecraft:custom_name='{\"italic\":false,\"text\":\"flang: player:Sneak\"}']",
-    "item_nbt": "{components:{\"minecraft:custom_data\":{PublicBukkitValues:{\"hypercube:codetemplatedata\":'{\"author\":\"flang\",\"code\":\"H4sIAAAAAAAC/62Su47CMBBFf8XrOsVqtbsFHeUWaRZEgxAa4sFY+BHZEwSK8u/YMUQRD4mCyvO4uvdYmpZvtKv2gU+WLYeKlLN8wmcWYc8LDl7GTcsVoUmSVVdkfdTgAS1FjRKxycOuGHugFSWGABIfOOUqTQQQpNeCwWs0683Z1jvDaIcsmzLRmPojpuRMOqb4A/rQB37GedCO+ure/gnX9Te1hhP69UVVcFdf5P8oGw0+jghk7KdaSWsSXekEDjAbvU77hzxfv+8EmgrBQg0VhoFpjkdiC9ANshK9VFa+xvXzTq65b3Ag+rM79IrYjE46gr5E892Nz+s2Z3xmq+4M43BWQrcCAAA=\",\"name\":\"flang: player:Sneak\",\"version\":1}'}},\"minecraft:custom_name\":'{\"italic\":false,\"text\":\"flang: player:Sneak\"}'},count:1,id:\"minecraft:ender_chest\"}",
-    "name": "player:Sneak"
-  }
-]

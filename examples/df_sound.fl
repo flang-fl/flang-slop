@@ -1,7 +1,0 @@
-fn on_click() {
-    #dfir player_action "PlaySound" args(df_sound("minecraft:block.note_block.pling")) tags(..default);
-}
-
-comp build = comp fn() {
-    register_df_handler("player:RightClick", on_click);
-}

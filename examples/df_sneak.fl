@@ -1,7 +1,0 @@
-fn on_sneak(player: DF_PLAYER) {
-    df_send_message(player, "Sneak event from the action dump!");
-}
-
-comp build = comp fn() {
-    register_df_handler("player:Sneak", on_sneak);
-}

@@ -1,8 +1,0 @@
-[
-  {
-    "event": "player:Join",
-    "give_command": "/give @s minecraft:ender_chest[minecraft:custom_data={PublicBukkitValues:{\"hypercube:codetemplatedata\":'{\"author\":\"flang\",\"code\":\"H4sIAAAAAAAC/62SsWrDMBCGX0Vo9tCWtoO3QJYUvDRJoZRgLtZVFZUlI8kmxvjde4pTYxIHMmSydPfru89CHd9rW/x6nn51HIqgrOEpf7PK8ISDk9TouApYxsSuT4Y4RbBBEyijBG2GYp9MEGs0IkPvQeIMaVjFioAA8WugRDr2aWvHttvVMiXcAA+HOKdB54/kB6p7bcNxdckJNAqpyZf4DbWOR0NbRXSkjlCZN6DnsY9z2Cv/9X8blYYWXX5KJdxWp/g7ylqDixYgab/QSpqSro5lVuCos9d57M/6PL3eU2ghBPMVFOhHpw0eAvsAXSPL0Ell5G1eL/f02rgaR6OV+UGnAluHVpPoTTbP/fR5ns+ZPtNd/wfi/42p9gIAAA==\",\"name\":\"flang: player:Join\",\"version\":1}'}},minecraft:custom_name='{\"italic\":false,\"text\":\"flang: player:Join\"}']",
-    "item_nbt": "{components:{\"minecraft:custom_data\":{PublicBukkitValues:{\"hypercube:codetemplatedata\":'{\"author\":\"flang\",\"code\":\"H4sIAAAAAAAC/62SsWrDMBCGX0Vo9tCWtoO3QJYUvDRJoZRgLtZVFZUlI8kmxvjde4pTYxIHMmSydPfru89CHd9rW/x6nn51HIqgrOEpf7PK8ISDk9TouApYxsSuT4Y4RbBBEyijBG2GYp9MEGs0IkPvQeIMaVjFioAA8WugRDr2aWvHttvVMiXcAA+HOKdB54/kB6p7bcNxdckJNAqpyZf4DbWOR0NbRXSkjlCZN6DnsY9z2Cv/9X8blYYWXX5KJdxWp/g7ylqDixYgab/QSpqSro5lVuCos9d57M/6PL3eU2ghBPMVFOhHpw0eAvsAXSPL0Ell5G1eL/f02rgaR6OV+UGnAluHVpPoTTbP/fR5ns+ZPtNd/wfi/42p9gIAAA==\",\"name\":\"flang: player:Join\",\"version\":1}'}},\"minecraft:custom_name\":'{\"italic\":false,\"text\":\"flang: player:Join\"}'},count:1,id:\"minecraft:ender_chest\"}",
-    "name": "player:Join"
-  }
-]
