@@ -30,4 +30,4 @@ The compiler treats values such as `event.player.uuid` as primitive properties, 
 
 # Selected answer
 
-Pending. The current `#dfir game_value` expression and `Default` target are provisional implementation choices. The user has selected stdlib event and player wrappers in Questions 072 and 070, but has not selected the exact game-value API.
+Pending. The MVP compiler implements B provisionally: standard-library accessors such as `player.health()` select the player and read `@dfir game_value "Current Health" target "Selection"`. The low-level form now names its target instead of taking `args()`. The user has selected stdlib event and player wrappers in Questions 072 and 070, but has not selected the exact game-value API.

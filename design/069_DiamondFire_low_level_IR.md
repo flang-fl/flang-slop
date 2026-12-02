@@ -35,4 +35,4 @@ The compiler or standard library constructs the final template JSON directly. Th
 
 # Selected answer
 
-**B, with qualification:** DiamondFire code generation will use a low-level DF IR capable of expressing actions, ordered arguments, tags, and default tags. The current Rust backend's hardcoded action construction is provisional and should move onto that IR. `#dfir`, `$var`, and `..default` are sketches; their final syntax, type checking, validation source, and exact boundary between flang code and compiler internals remain open.
+**B, with qualification:** DiamondFire code generation will use a low-level DF IR capable of expressing actions, ordered arguments, tags, and default tags. The current Rust backend's hardcoded action construction is provisional and should move onto that IR. `#dfir`, `$var`, and `..default` are sketches; their final syntax, type checking, validation source, and exact boundary between flang code and compiler internals remain open. Following [Question 019](019_Builtin_sigil.md), the MVP compiler spells the form `@dfir`, validates it against the bundled action dump, and names a game value's target with `target "..."` instead of `args()`.

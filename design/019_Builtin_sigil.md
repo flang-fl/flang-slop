@@ -42,4 +42,4 @@ Keywords and an explicit `compiler` namespace can identify operations by role. T
 
 # Selected answer
 
-Pending. The user is considering `@` and `#`; neither has been chosen.
+**A.** Compiler-provided operations and constructs use `@`, as in `@import("df")`, `@dfir`, `@if`, and `@compile_error(...)`. The user chose this while scoping the DiamondFire MVP compiler. Whether user code may define `@` names, and the complete built-in list, remain open.

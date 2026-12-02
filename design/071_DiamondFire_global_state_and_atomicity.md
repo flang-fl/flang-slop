@@ -37,4 +37,15 @@ Keep game variables behind named operations. The API states which operations are
 
 # Selected answer
 
-Pending. The user proposed A as a possibility; no atomicity or global-binding rule has been selected.
+**A, combined with C's explicit storage operations.** DiamondFire plot state is reached through typed storage handles from the DF standard library, declared as file-level compile-time bindings rather than first-class `global` bindings. Each handle operation is an explicit function; operations documented as single DF actions, such as `add` lowering to one `+=`, are indivisible, while separate operations may interleave with other events at waits or other suspension points. General borrowing rules do not yet apply to this storage. The handle names, constructors, scopes, and per-player keying are provisional:
+
+```flang
+comp df = @import("df");
+comp round = df.Game(DfNum) { name = "round" };
+comp coins = df.PerPlayer(DfNum) { name = "coins", saved = true };
+
+fn on_click(e: df.RightClick) {
+    coins.add(e.player(), 5);   // one `+=` action
+    let r = round.get();
+}
+```

@@ -36,3 +36,12 @@ Handlers register by event-name strings, and calls such as `cancel_event()` act 
 # Selected answer
 
 **B, with qualification:** DiamondFire events will be defined in the DF standard library as zero-sized struct types and passed to handlers. Event operations, including cancellation, are exposed as functions on those values and lower to DF actions. The exact struct declarations, handler signatures, event-context lifetime, which events can be cancelled, event data access, build-context registration syntax, and relationship to the separate player wrapper remain open. The current string registration and `DF_PLAYER` argument are prototype placeholders, not the intended public model.
+
+**Further qualification (selected while scoping the DiamondFire MVP):** registration names only the handler; the type of the handler's event parameter selects the DiamondFire event, so a registration cannot name a mismatched event. The context is obtained by matching `BuildContext` ([Question 065](065_Program_entrypoints.md)). Method and type names are provisional:
+
+```flang
+fn on_join(e: df.Join) {
+    e.player().send("Welcome!");
+}
+// in build: .DiamondFire(plot) => plot.handle(on_join)
+```

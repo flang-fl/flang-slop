@@ -1,0 +1,35 @@
+comp df = @import("df");
+comp money = df.PerPlayer(DfNum) { name = "money", saved = true };
+comp upgrade_level = df.PerPlayer(DfNum) { name = "upgrade_level", saved = true };
+
+fn on_right_click(e: df.RightClick) {
+    let player = e.player();
+    let gain = calculate_money_gain(player);
+    money.add(player, gain);
+    player.action_bar("You now have {money.get(player)} Moneys!")
+}
+fn on_left_click(e: df.LeftClick) {
+    let player = e.player();
+    let price = upgrade_level.get(player) * 10;
+    if money.get(player) < price {
+        player.send("<red>You need <b>{price}</b> Moneys to upgrade!");
+        return;
+    }
+    money.sub(player, price);
+    upgrade_level.add(player, 1);
+    player.send("<green>Upgraded to level {upgrade_level.get(player)}");
+    return;
+}
+fn calculate_money_gain(player: df.Player) -> DfNum {
+    return 1 + upgrade_level.get(player);
+}
+
+comp build = comp fn(ctx: BuildContext) {
+    match ctx {
+        .DiamondFire(plot) => {
+            plot.handle(on_right_click);
+            plot.handle(on_left_click);
+        }
+        .Native(_) => @compile_error("no native yet :(")
+    }
+}

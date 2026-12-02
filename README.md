@@ -2,3 +2,60 @@
 This repository is my attempt at using AI to guide my design work on (and potentially implementation of, although still very tentative on that)
 flang from scratch. The idea is that I build a catalogue of questions with answers to build out my language design before
 I implemented anything.
+## DiamondFire MVP compiler
+
+`flang` compiles a root file to DiamondFire code templates. The root file's compile-time `build` entry registers event handlers. Each handler's event parameter type, such as `df.Join`, selects its DiamondFire event:
+
+```flang
+comp df = @import("df");
+
+fn on_join(e: df.Join) {
+    let p = e.player();
+    p.send("<green>Welcome, {p.name()}!");
+}
+
+comp build = comp fn(ctx: BuildContext) {
+    match ctx {
+        .DiamondFire(plot) => plot.handle(on_join),
+        _ => {}
+    }
+}
+```
+
+```bash
+cargo run -p flang -- build examples/coin_rush.fl --print   # writes examples/coin_rush.df.json
+cargo run -p flang -- build examples/coin_rush.fl --send    # also gives the templates through CodeClient
+```
+
+The standard library is written in flang: [`crates/flang/std/df_core.fl`](crates/flang/std/df_core.fl) plus event types generated from the action dump by `scripts/gen_df_events.py` (`scripts/gen_df_std.sh` assembles `std/df.fl`). Everything in it is provisional; see `design/001_Design.md` and questions 077–081.
+
+## Repository layout
+
+- `crates/flang` — compiler library and `flang` CLI.
+- `crates/flang-lsp` — language server (`flang-lsp`), built on the compiler's analysis.
+- `editors/intellij` — IntelliJ Platform plugin (RustRover, IntelliJ IDEA, and other 2025.2+ IDEs).
+- `design/` — language design questions and decisions.
+- `examples/` — example programs.
+
+## Editor support
+
+The language server re-runs the compiler's staged analysis on the file whose `build` reaches the edited file. It reports:
+- diagnostics, including errors in functions `build` does not reach, and errors inside the standard library shown at your call site;
+- hover with the types and compile-time values the compiler computed, plus `//` doc comments;
+- go to definition, including into the standard library;
+- find usages;
+- completion for members, names in scope, and `@` built-ins;
+- the file structure.
+
+```bash
+cargo build -p flang -p flang-lsp           # the plugin finds target/debug/* in the open project
+cd editors/intellij && ./gradlew buildPlugin  # build/distributions/flang-intellij-0.1.0.zip
+```
+
+Install the zip with *Settings → Plugins → ⚙ → Install Plugin from Disk*. The plugin adds:
+- syntax highlighting, including inside `{...}` interpolations;
+- brace matching and commenting;
+- the language server features above, through the platform's built-in LSP client;
+- *Tools → flang: Build / Build and Send to DiamondFire*.
+
+When the executables are not in the project's `target/` directory, on `PATH`, or in `~/.cargo/bin`, set their paths under *Settings → Languages & Frameworks → flang*. `./gradlew runIde` starts a sandbox IDE with the plugin installed.

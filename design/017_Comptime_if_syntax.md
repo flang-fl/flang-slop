@@ -79,4 +79,4 @@ This could fit a broader `#` convention for built-ins. The language would need t
 
 # Selected answer
 
-**Pending after reconsideration.** A (`comp if`) was previously selected, but the user has proposed D (`@if`) as another possible spelling and is still considering whether `@` or `#` should mark built-ins. The agreed semantics remain: the condition must be known during compilation, and [Question 018, answer A](018_Comptime_if_branch_checking.md) governs checking of the unchosen branch.
+**D.** A compile-time conditional is written `@if`, following the `@` built-in marker selected in [Question 019](019_Builtin_sigil.md); the user chose that marker together with this spelling. The agreed semantics remain: the condition must be known during compilation, and [Question 018, answer A](018_Comptime_if_branch_checking.md) governs checking of the unchosen branch. This replaces the earlier selection of A (`comp if`).

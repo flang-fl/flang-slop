@@ -30,4 +30,4 @@ The pitch, volume, variant, dynamic-key, and playback-location APIs remain separ
 
 # Selected answer
 
-Pending. The prototype's known-ID-only `df_sound` constructor is an implementation step, not a selected language rule.
+Pending. The MVP compiler's `df.sound(id)` checks `minecraft:` IDs against the action dump and passes other namespaces through unchecked (closest to C); `df.sound_pitched` sets pitch and volume. This is an implementation step, not a selected language rule.

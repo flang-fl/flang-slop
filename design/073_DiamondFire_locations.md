@@ -39,4 +39,4 @@ struct Location { raw: DfLoc }
 
 # Selected answer
 
-Pending. The user has proposed D as a direction, but has not selected the exact representation or API. The prototype's plot-relative `df_location(i32, i32, i32)` is an implementation step, not a selected language rule.
+Pending. The user has proposed D as a direction, but has not selected the exact representation or API. The MVP compiler's `df.loc(x, y, z)` returns a plot-relative `DfLocation`; constant arguments become a location item and runtime arguments use Set Variable `SetAllCoords`. This is an implementation step, not a selected language rule.

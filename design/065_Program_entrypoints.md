@@ -72,3 +72,14 @@ The outer `comp` marks the binding as compile-time-known; this is also useful fo
 # Selected answer
 
 D, with qualification: the build entry is a compile-time-known binding to a compile-time-only function, sketched as `comp build = comp fn(...) { ... }`. Ordinary `if` or `match` inside a `comp fn` executes during compilation. The compiler invokes `build` and makes build context available so it can configure target-specific behavior and register runtime entry functions, including PC process startup and DiamondFire event handlers. Passing a `BuildContext` parameter with target-specific variants is a proposed refinement, not yet selected. How context is supplied, whether an annotation identifies the entry, the name `build`, root-file convention, exact context API, registration syntax, and artifact multiplicity remain open. A registered runtime function is not executed during registration.
+
+**Further qualification (selected while scoping the DiamondFire MVP):** the build entry receives a `BuildContext` parameter and matches it to obtain a target-specific context, then registers handlers through that context. The user rejected reaching the DF context as a field such as `ctx.df`, because a real build must first establish which target it is building. Variant, method, and context type names remain provisional:
+
+```flang
+comp build = comp fn(ctx: BuildContext) {
+    match ctx {
+        .DiamondFire(plot) => plot.handle(on_join),
+        .Native(_) => @compile_error("this program only runs on DiamondFire"),
+    }
+}
+```
