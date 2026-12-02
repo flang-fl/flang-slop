@@ -92,6 +92,9 @@
 - A nested namespace bound as a trait witness must explicitly implement the required named trait; the enclosing implementation checks that declaration. [Question 035, answer A](035_Nested_namespace_trait_matching.md)
 - On DiamondFire, the standard library provides a big-number type written in flang: a whole-number `DfNum` mantissa kept in [10^5, 10^6), giving 6 significant digits, plus a `DfNum` exponent. What ordinary runtime `f32`/`f64` do on DiamondFire remains open. [Question 083, answer B with qualification](083_Large_numbers_on_DiamondFire.md)
 - User-defined types give meaning to operators by implementing standard-library traits, one per operator; generic code can require those traits as bounds. Trait names and mixed-operand rules remain open. [Question 084, answer B](084_Operator_overloading.md)
+- Comparison operators follow Rust's layering: a partial-equality trait gives `==` and `!=`, a partial-order trait requires a three-way comparison that may report "unordered" and provides `<`, `<=`, `>`, `>=` as overridable defaults, and separate total-equality and total-order traits mark always-comparable types. Floats implement only the partial traits. [Question 088, answer E](088_Operator_traits_and_comparisons.md)
+- A type can implement a trait inside its own definition, or in a separate implementation block when the type is defined elsewhere; both need explicit witnesses. [Question 089, answer C](089_Where_type_trait_implementations_live.md)
+- An operator trait takes the right operand's type as a parameter defaulting to the implementing type; mixed-type operators are separate implementations, with no implicit conversion or automatic reflection. [Question 090, answer B](090_Mixed_operand_operators.md)
 - DiamondFire lists and dictionaries are typed native collections, provisionally `DfList(T)` and `DfDict(K, V)`, indexed from 0; the compiler converts to DiamondFire's 1-based indices. For now a struct inside a collection is stored as a dictionary from field name to value; a later opt-in may store such collections as parallel lists. [Question 085, answer A with qualification](085_DiamondFire_lists_and_dictionaries.md)
 - Game data tables are defined in source and expanded at compile time, and the compiler also generates a runtime copy where code looks entries up by a runtime value. How the runtime copy is requested remains open. [Question 086, answer C](086_Where_game_data_tables_live.md)
 - On DiamondFire, a standard-library call, provisionally `df.spawn(f, args...)`, runs an ordinary function as a process: the caller evaluates the arguments and continues without waiting, and the process keeps the caller's targets. This does not settle the language-wide concurrency model (Question 058). [Question 087, answer A](087_DiamondFire_processes.md)
@@ -184,5 +187,8 @@
 - [085: How do DiamondFire lists and dictionaries appear in flang?](085_DiamondFire_lists_and_dictionaries.md)
 - [086: Do game data tables live in compile-time source or runtime variables?](086_Where_game_data_tables_live.md)
 - [087: How does a program start a DiamondFire process?](087_DiamondFire_processes.md)
+- [088: Which traits give a type its operators, and how do comparisons work?](088_Operator_traits_and_comparisons.md)
+- [089: Where do a type's trait implementations live?](089_Where_type_trait_implementations_live.md)
+- [090: Can operators mix operand types?](090_Mixed_operand_operators.md)
 
 Decisions made in the question files will be reflected here as the language takes shape.

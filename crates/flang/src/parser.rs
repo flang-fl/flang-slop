@@ -13,10 +13,15 @@ pub fn parse_file(file: FileId, text: &str) -> DResult<File> {
     let end = Span::new(file, text.len(), text.len());
     let mut parser = Parser { tokens, pos: 0, end, file };
     let mut items = Vec::new();
+    let mut impls = Vec::new();
     while !parser.at_end() {
-        items.push(parser.item()?);
+        if parser.is(&Tok::Impl) {
+            impls.push(Rc::new(parser.impl_decl(true)?));
+        } else {
+            items.push(parser.item()?);
+        }
     }
-    Ok(File { items })
+    Ok(File { items, impls })
 }
 
 struct Parser {
@@ -134,7 +139,87 @@ impl Parser {
         Err(Diag::error(self.span(), format!("expected `fn` or `comp` declaration, found {}", self.describe())))
     }
 
+    /// `impl Trait { ... }` (in a type's body) or `impl Trait for Type { ... }`
+    /// (at file level), Question 089.
+    fn impl_decl(&mut self, file_level: bool) -> DResult<ImplDecl> {
+        let start = self.expect(Tok::Impl, "`impl`")?;
+        let trait_expr = self.expr_no_struct()?;
+        let self_ty = if file_level {
+            self.expect(Tok::For, "`for` and the implementing type (`impl Trait for Type { ... }`)")?;
+            Some(self.expr_no_struct()?)
+        } else {
+            if self.is(&Tok::For) {
+                return Err(Diag::error(self.span(), "inside a type, `impl Trait { ... }` implements it for that type; write `impl Trait for Type` at file level"));
+            }
+            None
+        };
+        self.expect(Tok::LBrace, "`{`")?;
+        let mut items = Vec::new();
+        while !self.is(&Tok::RBrace) {
+            if self.at_end() {
+                return Err(Diag::error(start, "unclosed `impl` block"));
+            }
+            items.push(self.item()?);
+        }
+        self.expect(Tok::RBrace, "`}`")?;
+        Ok(ImplDecl { trait_expr, self_ty, items, span: start.to(self.prev_span()) })
+    }
+
+    /// `trait(Param: type = Default) { fn member(...) -> T; ... }`
+    fn trait_body(&mut self, start: Span) -> DResult<TraitDecl> {
+        let mut params = Vec::new();
+        if self.eat(&Tok::LParen) {
+            while !self.is(&Tok::RParen) {
+                let name = self.ident()?;
+                if self.eat(&Tok::Colon) {
+                    let ty = self.expr_no_struct()?;
+                    if !matches!(&ty.kind, ExprKind::Ident(n) if n == "type") {
+                        return Err(Diag::error(ty.span, "trait parameters are types: write `Name: type`"));
+                    }
+                }
+                let default = if self.eat(&Tok::Eq) { Some(self.expr_no_struct()?) } else { None };
+                params.push((name, default));
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RParen, "`)`")?;
+        }
+        self.expect(Tok::LBrace, "`{`")?;
+        let mut members = Vec::new();
+        while !self.is(&Tok::RBrace) {
+            let mstart = self.span();
+            let inline = self.eat(&Tok::Inline);
+            self.expect(Tok::Fn, "`fn` (a trait declares functions)")?;
+            let name = self.ident()?;
+            let (params, ret) = self.fn_sig()?;
+            let (body, has_default) = if self.eat(&Tok::Semi) {
+                (Block { stmts: Vec::new(), tail: None, span: self.prev_span() }, false)
+            } else {
+                (self.block()?, true)
+            };
+            let decl = FnDecl {
+                name: Some(name.name.clone()),
+                params,
+                ret,
+                body,
+                comp_only: false,
+                inline,
+                span: mstart.to(self.prev_span()),
+            };
+            members.push(TraitMember { name, decl: Rc::new(decl), has_default });
+        }
+        self.expect(Tok::RBrace, "`}`")?;
+        Ok(TraitDecl { params, members, span: start.to(self.prev_span()) })
+    }
+
     fn fn_rest(&mut self, name: Option<String>, comp_only: bool, inline: bool, start: Span) -> DResult<FnDecl> {
+        let (params, ret) = self.fn_sig()?;
+        let body = self.block()?;
+        Ok(FnDecl { name, params, ret, body, comp_only, inline, span: start.to(self.prev_span()) })
+    }
+
+    fn fn_sig(&mut self) -> DResult<(Vec<Param>, Option<Expr>)> {
         self.expect(Tok::LParen, "`(`")?;
         let mut params = Vec::new();
         while !self.is(&Tok::RParen) {
@@ -149,8 +234,7 @@ impl Parser {
         }
         self.expect(Tok::RParen, "`)`")?;
         let ret = if self.eat(&Tok::Arrow) { Some(self.expr_no_struct()?) } else { None };
-        let body = self.block()?;
-        Ok(FnDecl { name, params, ret, body, comp_only, inline, span: start.to(self.prev_span()) })
+        Ok((params, ret))
     }
 
     // ---- blocks and statements --------------------------------------
@@ -269,7 +353,16 @@ impl Parser {
     fn postfix(&mut self, no_struct: bool) -> DResult<Expr> {
         let mut expr = self.primary(no_struct)?;
         loop {
-            if self.is(&Tok::Dot) {
+            if self.is(&Tok::Dot) && self.peek_at(1) == Some(&Tok::LParen) {
+                // `value.(Trait).member` (Question 033)
+                self.pos += 2;
+                let tr = self.expr_no_struct()?;
+                self.expect(Tok::RParen, "`)`")?;
+                self.expect(Tok::Dot, "`.` and a member name after `.(Trait)`")?;
+                let field = self.ident()?;
+                let span = expr.span.to(field.span);
+                expr = Expr { kind: ExprKind::QualField(Box::new(expr), Box::new(tr), field), span };
+            } else if self.is(&Tok::Dot) {
                 self.bump();
                 let field = self.ident()?;
                 let span = expr.span.to(field.span);
@@ -420,6 +513,10 @@ impl Parser {
                 self.expect(Tok::Fn, "`fn`")?;
                 ExprKind::Fn(Rc::new(self.fn_rest(None, comp_only, inline, start)?))
             }
+            Tok::Trait => {
+                self.bump();
+                ExprKind::TraitType(Rc::new(self.trait_body(start)?))
+            }
             Tok::Struct => {
                 self.bump();
                 ExprKind::StructType(Rc::new(self.struct_body(start)?))
@@ -510,7 +607,12 @@ impl Parser {
         self.expect(Tok::LBrace, "`{`")?;
         let mut fields = Vec::new();
         let mut decls = Vec::new();
+        let mut impls = Vec::new();
         while !self.is(&Tok::RBrace) {
+            if self.is(&Tok::Impl) {
+                impls.push(Rc::new(self.impl_decl(false)?));
+                continue;
+            }
             if self.is(&Tok::Fn) || self.is(&Tok::Comp) || self.is(&Tok::Inline) {
                 decls.push(self.item()?);
                 continue;
@@ -524,7 +626,7 @@ impl Parser {
             }
         }
         self.expect(Tok::RBrace, "`}`")?;
-        Ok(StructDecl { fields, decls, span: start.to(self.prev_span()) })
+        Ok(StructDecl { fields, decls, impls, span: start.to(self.prev_span()) })
     }
 
     fn pattern(&mut self) -> DResult<Pattern> {
@@ -723,7 +825,7 @@ fn is_block_like(expr: &Expr) -> bool {
 }
 
 fn ends_with_block(expr: &Expr) -> bool {
-    matches!(expr.kind, ExprKind::Fn(_) | ExprKind::StructType(_) | ExprKind::UnionType(_)) || is_block_like(expr)
+    matches!(expr.kind, ExprKind::Fn(_) | ExprKind::StructType(_) | ExprKind::UnionType(_) | ExprKind::TraitType(_)) || is_block_like(expr)
 }
 
 fn clone_fn(decl: &FnDecl) -> FnDecl {

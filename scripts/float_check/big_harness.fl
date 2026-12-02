@@ -1,19 +1,19 @@
 // Entry points for checking df.Big in scripts/float_check/dfsim.py.
 comp df = @import("df");
 inline fn b(m: DfNum, e: DfNum) -> df.Big { df.Big { m = m, e = e } }
-fn hb_add(am: DfNum, ae: DfNum, bm: DfNum, be: DfNum) -> df.Big { b(am, ae).add(b(bm, be)) }
-fn hb_sub(am: DfNum, ae: DfNum, bm: DfNum, be: DfNum) -> df.Big { b(am, ae).sub(b(bm, be)) }
-fn hb_mul(am: DfNum, ae: DfNum, bm: DfNum, be: DfNum) -> df.Big { b(am, ae).mul(b(bm, be)) }
-fn hb_div(am: DfNum, ae: DfNum, bm: DfNum, be: DfNum) -> df.Big { b(am, ae).div(b(bm, be)) }
-fn hb_lt(am: DfNum, ae: DfNum, bm: DfNum, be: DfNum) -> bool { b(am, ae).lt(b(bm, be)) }
-fn hb_le(am: DfNum, ae: DfNum, bm: DfNum, be: DfNum) -> bool { b(am, ae).le(b(bm, be)) }
-fn hb_gt(am: DfNum, ae: DfNum, bm: DfNum, be: DfNum) -> bool { b(am, ae).gt(b(bm, be)) }
-fn hb_ge(am: DfNum, ae: DfNum, bm: DfNum, be: DfNum) -> bool { b(am, ae).ge(b(bm, be)) }
+fn hb_add(am: DfNum, ae: DfNum, bm: DfNum, be: DfNum) -> df.Big { b(am, ae) + b(bm, be) }
+fn hb_sub(am: DfNum, ae: DfNum, bm: DfNum, be: DfNum) -> df.Big { b(am, ae) - b(bm, be) }
+fn hb_mul(am: DfNum, ae: DfNum, bm: DfNum, be: DfNum) -> df.Big { b(am, ae) * b(bm, be) }
+fn hb_div(am: DfNum, ae: DfNum, bm: DfNum, be: DfNum) -> df.Big { b(am, ae) / b(bm, be) }
+fn hb_lt(am: DfNum, ae: DfNum, bm: DfNum, be: DfNum) -> bool { b(am, ae) < b(bm, be) }
+fn hb_le(am: DfNum, ae: DfNum, bm: DfNum, be: DfNum) -> bool { b(am, ae) <= b(bm, be) }
+fn hb_gt(am: DfNum, ae: DfNum, bm: DfNum, be: DfNum) -> bool { b(am, ae) > b(bm, be) }
+fn hb_ge(am: DfNum, ae: DfNum, bm: DfNum, be: DfNum) -> bool { b(am, ae) >= b(bm, be) }
 fn hb_from(x: DfNum) -> df.Big { df.big(x) }
 fn hb_pow(am: DfNum, ae: DfNum, n: DfNum) -> df.Big { b(am, ae).pow(n) }
 fn on_join(e: df.Join) {
     let x = df.random(1, 2);
-    let r = hb_add(x, x, x, x).add(hb_sub(x, x, x, x)).add(hb_mul(x, x, x, x)).add(hb_div(x, x, x, x)).add(hb_from(x)).add(hb_pow(x, x, x));
+    let r = hb_add(x, x, x, x) + hb_sub(x, x, x, x) + hb_mul(x, x, x, x) + hb_div(x, x, x, x) + hb_from(x) + hb_pow(x, x, x);
     if hb_lt(x, x, r.m, r.e) || hb_le(x, x, x, x) || hb_gt(x, x, x, x) || hb_ge(x, x, x, x) { df.broadcast("."); }
 }
 comp build = comp fn(ctx: BuildContext) { match ctx { .DiamondFire(plot) => plot.handle(on_join), .Native(_) => @compile_error("df"), } }

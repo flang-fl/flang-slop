@@ -54,21 +54,21 @@ fn big_add(n: DfNum) -> DfNum {
     let x = df.big(rt(3));
     let mut acc = df.big(0);
     let t0 = df.micros();
-    for i in 0..n { acc = acc.add(x); }
+    for i in 0..n { acc = acc + x; }
     df.micros() - t0
 }
 fn f64_add(n: DfNum) -> DfNum {
     let x = df.f64(rt(3));
     let mut acc = df.f64(0);
     let t0 = df.micros();
-    for i in 0..n { acc = acc.add(x); }
+    for i in 0..n { acc = acc + x; }
     df.micros() - t0
 }
 fn f32_add(n: DfNum) -> DfNum {
     let x = df.f32(rt(3));
     let mut acc = df.f32(0);
     let t0 = df.micros();
-    for i in 0..n { acc = acc.add(x); }
+    for i in 0..n { acc = acc + x; }
     df.micros() - t0
 }
 
@@ -84,21 +84,21 @@ fn big_mul(n: DfNum) -> DfNum {
     let y = df.big(growth());
     let mut acc = df.big(1);
     let t0 = df.micros();
-    for i in 0..n { acc = acc.mul(y); }
+    for i in 0..n { acc = acc * y; }
     df.micros() - t0
 }
 fn f64_mul(n: DfNum) -> DfNum {
     let y = df.f64(growth());
     let mut acc = df.f64(1);
     let t0 = df.micros();
-    for i in 0..n { acc = acc.mul(y); }
+    for i in 0..n { acc = acc * y; }
     df.micros() - t0
 }
 fn f32_mul(n: DfNum) -> DfNum {
     let y = df.f32(growth());
     let mut acc = df.f32(1);
     let t0 = df.micros();
-    for i in 0..n { acc = acc.mul(y); }
+    for i in 0..n { acc = acc * y; }
     df.micros() - t0
 }
 
@@ -114,21 +114,21 @@ fn big_div(n: DfNum) -> DfNum {
     let y = df.big(growth());
     let mut acc = df.big(1000000);
     let t0 = df.micros();
-    for i in 0..n { acc = acc.div(y); }
+    for i in 0..n { acc = acc / y; }
     df.micros() - t0
 }
 fn f64_div(n: DfNum) -> DfNum {
     let y = df.f64(growth());
     let mut acc = df.f64(1000000);
     let t0 = df.micros();
-    for i in 0..n { acc = acc.div(y); }
+    for i in 0..n { acc = acc / y; }
     df.micros() - t0
 }
 fn f32_div(n: DfNum) -> DfNum {
     let y = df.f32(growth());
     let mut acc = df.f32(1000000);
     let t0 = df.micros();
-    for i in 0..n { acc = acc.div(y); }
+    for i in 0..n { acc = acc / y; }
     df.micros() - t0
 }
 
@@ -146,7 +146,7 @@ fn big_cmp(n: DfNum) -> DfNum {
     let b = df.big(rt(5));
     let mut hits: DfNum = 0;
     let t0 = df.micros();
-    for i in 0..n { if a.lt(b) { hits += 1; } }
+    for i in 0..n { if a < b { hits += 1; } }
     df.micros() - t0
 }
 fn f64_cmp(n: DfNum) -> DfNum {
@@ -154,7 +154,7 @@ fn f64_cmp(n: DfNum) -> DfNum {
     let b = df.f64(rt(5));
     let mut hits: DfNum = 0;
     let t0 = df.micros();
-    for i in 0..n { if a.lt(b) { hits += 1; } }
+    for i in 0..n { if a < b { hits += 1; } }
     df.micros() - t0
 }
 fn f32_cmp(n: DfNum) -> DfNum {
@@ -162,7 +162,7 @@ fn f32_cmp(n: DfNum) -> DfNum {
     let b = df.f32(rt(5));
     let mut hits: DfNum = 0;
     let t0 = df.micros();
-    for i in 0..n { if a.lt(b) { hits += 1; } }
+    for i in 0..n { if a < b { hits += 1; } }
     df.micros() - t0
 }
 

@@ -389,8 +389,8 @@ fn big_numbers_compile_to_struct_method_functions() {
     let lines = compile_src(&format!(
         "comp df = @import(\"df\");
         fn h(e: df.Join) {{
-            let price = df.big_sci(1.5, 30).mul(df.big(1.15).pow(df.random(1, 100)));
-            if price.gt(df.big(1000)) {{ e.player().send(\"{{price.display()}}\"); }}
+            let price = df.big_sci(1.5, 30) * df.big(1.15).pow(df.random(1, 100));
+            if price > 1000 {{ e.player().send(\"{{price.display()}}\"); }}
         }}
         {BUILD}"
     ))
@@ -411,8 +411,8 @@ fn raw_numbers_and_software_floats() {
         fn h(e: df.Join) {{
             let x = df.random(1, 2);
             let y = x + @df_raw(-1) + @df_raw(52);
-            let z = df.f64(y).mul(df.f64(x)).add(df.f64_bits(@df_raw(4607182418800017408)));
-            if z.lt(df.f64(x)) {{ e.player().send(\"{{z.display()}} {{df.f32(x).div(df.f32(y)).to_num()}}\"); }}
+            let z = df.f64(y) * df.f64(x) + df.f64_bits(@df_raw(4607182418800017408));
+            if z < df.f64(x) {{ e.player().send(\"{{z.display()}} {{(df.f32(x) / df.f32(y)).to_num()}}\"); }}
         }}
         {BUILD}"
     ))
@@ -427,4 +427,71 @@ fn raw_numbers_and_software_floats() {
     // 64-bit Bitwise on raw values.
     assert!(text.contains("Bit Precision") || text.contains("64-bit"), "{text}");
     fails("fn h(e: df.Join) { e.player().send(\"{@df_raw(9223372036854775808)}\"); }", "fits in 64 signed bits");
+}
+
+const V2: &str = "comp V2 = struct {
+    x: DfNum,
+    y: DfNum,
+    impl df.Add { fn add(self: Self, o: Self) -> Self { V2 { x = self.x + o.x, y = self.y + o.y } } }
+    impl df.Mul(DfNum) { inline fn mul(self: Self, k: DfNum) -> Self { V2 { x = self.x * k, y = self.y * k } } }
+    impl df.PartialEq { inline fn eq(self: Self, o: Self) -> bool { self.x == o.x && self.y == o.y } }
+};";
+
+#[test]
+fn user_types_get_operators_from_std_traits() {
+    let lines = handler(&format!(
+        "{V2}
+        comp Scale = trait {{ fn scale(self: Self) -> DfNum; inline fn twice(self: Self) -> DfNum {{ scale(self) * 2 }} }};
+        impl Scale for V2 {{ fn scale(self: Self) -> DfNum {{ self.x + self.y }} }}
+        fn h(e: df.Join) {{
+            let a = V2 {{ x = df.random(1, 2), y = 1 }};
+            let mut b = a + a * 3;
+            b += a;
+            if b != a {{ e.player().send(\"{{b.x}} {{a.twice()}} {{a.(Scale).scale()}}\"); }}
+        }}"
+    ))
+    .unwrap();
+    let names: Vec<_> = lines.iter().map(|l| l.name.as_str()).collect();
+    for want in ["V2.add", "V2.scale"] {
+        assert!(names.contains(&want), "missing `{want}` in {names:?}");
+    }
+}
+
+#[test]
+fn trait_implementation_errors() {
+    let case = |body: &str| handler(&format!("{body}\nfn h(e: df.Join) {{}}")).unwrap_err();
+    let use_op = |decls: &str, expr: &str| {
+        handler(&format!("{decls}\nfn h(e: df.Join) {{ let a = V2 {{ x = df.random(1, 2), y = 1 }}; let r = {expr}; }}")).unwrap_err()
+    };
+    // Question 030: every required member needs a witness.
+    let e = case("comp T = trait { fn f(self: Self) -> DfNum; fn g(self: Self); };\ncomp S = struct { x: DfNum };\nimpl T for S { fn f(self: Self) -> DfNum { 1 } }");
+    assert!(e.contains("is missing `g`"), "{e}");
+    // The witness's signature must match the trait's.
+    let e = use_op("comp V2 = struct { x: DfNum, y: DfNum, impl df.Add { fn add(self: Self, o: DfNum) -> Self { self } } };", "a + a");
+    assert!(e.contains("must be `V2` to match the trait"), "{e}");
+    // No implementation for these operand types.
+    let e = use_op(V2, "a * a");
+    assert!(e.contains("does not implement `df.Mul`"), "{e}");
+    let e = use_op(V2, "a < a");
+    assert!(e.contains("does not implement `df.PartialOrd`"), "{e}");
+    let e = use_op(V2, "2 * a");
+    assert!(e.contains("impl df.Mul(V2) for DfNum"), "{e}");
+    // Question 032: an inherent member and a witness with the same name.
+    let e = use_op(
+        "comp V2 = struct { x: DfNum, y: DfNum, fn add(self: Self, o: Self) -> Self { self } impl df.Add { fn add(self: Self, o: Self) -> Self { self } } };",
+        "a.add(a)",
+    );
+    assert!(e.contains("is ambiguous") && e.contains("`V2` itself"), "{e}");
+    // A member the trait does not declare.
+    let e = use_op("comp V2 = struct { x: DfNum, y: DfNum, impl df.Neg { fn neg(self: Self) -> Self { self } fn pos(self: Self) -> Self { self } } };", "-a");
+    assert!(e.contains("has no member `pos`"), "{e}");
+}
+
+#[test]
+fn std_library_analyzes_cleanly_as_an_open_file() {
+    // The editor analyzes `df.fl` as an ordinary root file, not as `@import("df")`.
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("std/df.fl");
+    let a = flang::analyze(&path, Default::default(), None);
+    let errors: Vec<_> = a.diags.iter().map(|d| d.render(&a.compiler.sources)).collect();
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
