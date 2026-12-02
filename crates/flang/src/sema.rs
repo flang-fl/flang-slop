@@ -154,6 +154,11 @@ pub struct Compiler {
 /// Identifier the language server inserts at the cursor to request completions.
 pub const COMPLETION_SENTINEL: &str = "__flang_complete__";
 
+/// Like [`COMPLETION_SENTINEL`], but `Type.<this>` completes the members of a
+/// *value* of that type (fields and methods). Used when the editor only knows
+/// a local's declared type.
+pub const INSTANCE_COMPLETION_SENTINEL: &str = "__flang_complete_instance__";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompletionKind {
     Field,
@@ -1076,6 +1081,14 @@ impl Compiler {
         let name = field.name.as_str();
         if name == COMPLETION_SENTINEL {
             self.complete_members(&base);
+            return err(field.span, "completion");
+        }
+        if name == INSTANCE_COMPLETION_SENTINEL {
+            let instance = match base {
+                Val::Type(t @ Ty::Struct(_)) => Val::Struct(t, Rc::new(Vec::new())),
+                other => other,
+            };
+            self.complete_members(&instance);
             return err(field.span, "completion");
         }
         self.record_member_ref(&base, field);
@@ -2397,18 +2410,20 @@ impl Compiler {
     }
 
     /// Type-check runtime functions of user files that `build` did not reach,
-    /// so the editor reports their errors too. Returns every error found.
+    /// including `inline fn`s and functions declared in struct bodies, so the
+    /// editor reports their errors and can complete inside them. Functions
+    /// with `comp` parameters stay unchecked until a call supplies them
+    /// (Question 082). Returns every error found.
     pub fn check_unreached(&mut self, std_file: Option<crate::source::FileId>) -> Vec<Diag> {
         self.in_progress.clear();
         let mut diags = Vec::new();
         let reached: HashSet<(usize, usize)> = self.specs.values().map(|s| s.func.id()).collect();
-        let files: Vec<u32> = (0..self.structs.len() as u32)
-            .filter(|&sid| {
-                let info = &self.structs[sid as usize];
-                info.is_file && info.decls.values().next().is_none_or(|i| Some(i.name().span.file) != std_file)
-            })
-            .collect();
-        for sid in files {
+        let mut checked: HashSet<(usize, usize)> = HashSet::new();
+        let user = |info: &StructInfo| info.decls.values().next().is_some_and(|i| Some(i.name().span.file) != std_file);
+        let mut pending: Vec<u32> =
+            (0..self.structs.len() as u32).filter(|&sid| self.structs[sid as usize].is_file && user(&self.structs[sid as usize])).collect();
+        let mut visited: HashSet<u32> = pending.iter().copied().collect();
+        while let Some(sid) = pending.pop() {
             let names: Vec<(String, Span)> =
                 self.structs[sid as usize].decls.iter().map(|(k, v)| (k.clone(), v.name().span)).collect();
             for (name, span) in names {
@@ -2416,41 +2431,86 @@ impl Compiler {
                     Ok(v) => v,
                     Err(c) => {
                         diags.push(stray_diag(c, span));
+                        if self.completion.is_some() {
+                            return diags;
+                        }
                         continue;
                     }
                 };
-                let Val::Func(f) = v else { continue };
-                let decl = f.decl.clone();
-                if decl.comp_only || decl.inline || decl.params.iter().any(|p| p.comp) || reached.contains(&f.id()) {
-                    continue;
-                }
-                let fenv = f.env.child();
-                let tys: Result<Vec<Ty>, Ctrl> = decl.params.iter().map(|p| self.eval_type(&p.ty, &fenv)).collect();
-                let ret: Result<Ty, Ctrl> = match &decl.ret {
-                    Some(r) => self.eval_type(r, &fenv),
-                    None => Ok(Ty::Unit),
+                let f = match v {
+                    Val::Type(Ty::Struct(inner)) => {
+                        if user(&self.structs[inner as usize]) && visited.insert(inner) {
+                            pending.push(inner);
+                        }
+                        continue;
+                    }
+                    Val::Func(f) => f,
+                    _ => continue,
                 };
-                let result = tys.and_then(|tys| {
-                    let ret = ret?;
-                    self.specialize(&f, vec![None; tys.len()], tys, ret, decl.span)
-                });
-                if let Err(c) = result {
-                    diags.push(stray_diag(c, decl.span));
+                let decl = f.decl.clone();
+                if decl.comp_only || decl.params.iter().any(|p| p.comp) || reached.contains(&f.id()) || !checked.insert(f.id()) {
                     continue;
                 }
-                while let Some(key) = self.queue.pop_front() {
-                    let spec = self.specs[&key].clone();
-                    if let Err(d) = self.lower_spec(spec) {
+                if decl.inline {
+                    if let Err(d) = self.check_inline(&f) {
                         diags.push(d);
-                        self.queue.clear();
                     }
-                    if self.completion.is_some() {
-                        return diags;
+                } else {
+                    let fenv = f.env.child();
+                    let tys: Result<Vec<Ty>, Ctrl> = decl.params.iter().map(|p| self.eval_type(&p.ty, &fenv)).collect();
+                    let ret: Result<Ty, Ctrl> = match &decl.ret {
+                        Some(r) => self.eval_type(r, &fenv),
+                        None => Ok(Ty::Unit),
+                    };
+                    let result = tys.and_then(|tys| {
+                        let ret = ret?;
+                        self.specialize(&f, vec![None; tys.len()], tys, ret, decl.span)
+                    });
+                    if let Err(c) = result {
+                        diags.push(stray_diag(c, decl.span));
                     }
+                    while let Some(key) = self.queue.pop_front() {
+                        let spec = self.specs[&key].clone();
+                        if let Err(d) = self.lower_spec(spec) {
+                            diags.push(d);
+                            self.queue.clear();
+                        }
+                        if self.completion.is_some() {
+                            break;
+                        }
+                    }
+                }
+                if self.completion.is_some() {
+                    return diags;
                 }
             }
         }
         diags
+    }
+
+    /// Check an `inline fn` as if expanded once, with every parameter bound
+    /// to a runtime placeholder, and discard the code. A parameter type with
+    /// no DF representation (such as `str`) has no placeholder, so such a
+    /// function is only checked through its calls.
+    fn check_inline(&mut self, f: &Rc<FuncVal>) -> Result<(), Diag> {
+        let decl = f.decl.clone();
+        let fenv = f.env.child();
+        let mut cx = Cx::rt(RetKind::Inline);
+        cx.ret_ty = match &decl.ret {
+            Some(r) => self.eval_type(r, &fenv).map_err(|c| stray_diag(c, r.span))?,
+            None => Ty::Unit,
+        };
+        for p in &decl.params {
+            let ty = self.eval_type(&p.ty, &fenv).map_err(|c| stray_diag(c, p.ty.span))?;
+            let Ok(leaves) = self.leaf_types_at(ty, p.ty.span) else { return Ok(()) };
+            let paths = self.leaf_paths(ty, &p.name.name);
+            let vals: Vec<Val> = leaves.into_iter().zip(paths).map(|(leaf, path)| Val::rt(leaf, DfItem::line(path), false)).collect();
+            let v = self.rebuild(ty, &mut vals.into_iter());
+            fenv.define_at(&p.name.name, Binding::Val(v), p.name.span);
+        }
+        let ret_ty = cx.ret_ty;
+        let v = self.block(&decl.body, &fenv, &mut cx, Some(ret_ty)).map_err(|c| stray_diag(c, decl.span))?;
+        self.coerce(v, ret_ty, result_span(&decl.body)).map(|_| ()).map_err(|c| stray_diag(c, decl.span))
     }
 
     pub fn lower(&mut self) -> Result<(), Diag> {

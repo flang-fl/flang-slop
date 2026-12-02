@@ -40,11 +40,11 @@ The standard library is written in flang: [`crates/flang/std/df_core.fl`](crates
 ## Editor support
 
 The language server re-runs the compiler's staged analysis on the file whose `build` reaches the edited file. It reports:
-- diagnostics, including errors in functions `build` does not reach, and errors inside the standard library shown at your call site;
+- diagnostics, including errors in functions, `inline fn`s and struct methods that `build` does not reach, and errors inside the standard library shown at your call site;
 - hover with the types and compile-time values the compiler computed, plus `//` doc comments;
 - go to definition, including into the standard library;
 - find usages;
-- completion for members, names in scope, and `@` built-ins;
+- completion for members, names in scope, and `@` built-ins. Inside a function with `comp` parameters that nothing calls yet, completion falls back to the names in scope, members of file-level names (`df.`), and members of locals with a written type (`p.` for `p: df.Player`);
 - the file structure.
 
 ```bash

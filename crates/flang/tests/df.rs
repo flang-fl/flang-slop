@@ -241,3 +241,32 @@ fn analysis_checks_functions_build_does_not_reach() {
     let (a, _) = analyze_src("fn lonely(x: DfNum) -> DfNum { x + 1; }");
     assert!(a.diags.iter().any(|d| !d.warning), "expected an error in `lonely`");
 }
+
+#[test]
+fn analysis_checks_uncalled_inline_fns_and_struct_methods() {
+    let (a, _) = analyze_src(&format!(
+        "comp df = @import(\"df\");
+        comp Team = struct {{
+            leader: df.Player,
+            inline fn cheer(self: Self) {{ self.leader.heal(1, 2); }}
+        }}
+        inline fn shout(p: df.Player) {{ p.nonexistent(); }}
+        inline fn label(comp s: str) {{ this_is_not_checked(); }}
+        fn h(e: df.Join) {{}}
+        {BUILD}"
+    ));
+    let messages: Vec<_> = a.diags.iter().map(|d| d.message.as_str()).collect();
+    assert!(messages.iter().any(|m| m.contains("`heal` takes 1 argument")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("no member `nonexistent`")), "{messages:?}");
+    assert!(!messages.iter().any(|m| m.contains("this_is_not_checked")), "{messages:?}");
+}
+
+#[test]
+fn examples_analyze_without_diagnostics() {
+    for name in ["hello.fl", "coin_rush.fl"] {
+        let path = example(name).canonicalize().unwrap();
+        let a = flang::analyze(&path, Default::default(), None);
+        let errors: Vec<_> = a.diags.iter().filter(|d| !d.warning).map(|d| d.render(&a.compiler.sources)).collect();
+        assert!(errors.is_empty(), "{name}:\n{}", errors.join("\n"));
+    }
+}

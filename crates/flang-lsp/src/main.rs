@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use flang::Analysis;
 use flang::ast::{ExprKind, Item};
-use flang::sema::{COMPLETION_SENTINEL, Completion, CompletionKind as CK};
+use flang::sema::{COMPLETION_SENTINEL, Completion, CompletionKind as CK, INSTANCE_COMPLETION_SENTINEL};
 use flang::source::{Diag, FileId, SourceMap, Span};
 use lsp_server::{Connection, Message, Notification, Request, RequestId, Response};
 use lsp_types::notification::{
@@ -81,6 +81,8 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
         .or_else(|| init.root_uri.as_ref().and_then(uri_to_path));
     let mut server = Server::new(connection, workspace);
     server.run()?;
+    // The writer thread ends only once every sender is dropped.
+    drop(server);
     io_threads.join()?;
     Ok(())
 }
@@ -364,33 +366,210 @@ impl Server {
         let member = before == Some('.');
         let end = offset + text[offset..].find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(text.len() - offset);
         let root = self.root_for(&path);
-        let mut found = None;
+        let mut items: Vec<CompletionItem> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut push = |items: &mut Vec<CompletionItem>, mut item: CompletionItem, rank: char| {
+            if seen.insert(item.label.clone()) {
+                item.sort_text = Some(format!("{rank}{}", item.label));
+                items.push(item);
+            }
+        };
+
+        // 1. Analyze with the sentinel at the cursor: exact when the analysis reaches it.
+        let mut parsable = None;
         for suffix in ["", ";", " }"] {
             let patched = format!("{}{COMPLETION_SENTINEL}{suffix}{}", &text[..start], &text[end..]);
-            let a = self.analyze(&root, Some((&path, patched)));
+            if flang::parser::parse_file(FileId(0), &patched).is_err() {
+                continue;
+            }
+            let a = self.analyze(&root, Some((&path, patched.clone())));
+            parsable.get_or_insert(patched);
             if let Some(list) = a.compiler.completion {
-                found = Some((list, a.compiler.sources));
-                break;
+                for c in &list {
+                    push(&mut items, completion_item(c, &a.compiler.sources), '0');
+                }
+                if !member {
+                    keywords(&mut items, &mut push);
+                }
+                return Some(CompletionResponse::Array(items));
             }
         }
-        let mut items: Vec<CompletionItem> = Vec::new();
-        if let Some((list, sources)) = &found {
-            let mut seen = HashSet::new();
-            for c in list {
-                if seen.insert(c.label.clone()) {
-                    items.push(completion_item(c, sources));
+
+        // 2. The cursor is in code the analysis did not reach, such as a
+        //    function with `comp` parameters (Question 082). Offer names
+        //    declared in enclosing blocks, then resolve file-scope names, or a
+        //    receiver that is a path of file-scope names (`df.`), through a
+        //    probe declaration appended to the file.
+        let locals = scope_names(&text[..start]);
+        if !member {
+            for local in &locals {
+                let detail = match &local.ty {
+                    Some(t) => format!("{}: {t}", local.name),
+                    None => "local".into(),
+                };
+                let item = CompletionItem { label: local.name.clone(), kind: Some(local.kind), detail: Some(detail), ..Default::default() };
+                push(&mut items, item, '0');
+            }
+        }
+        // A receiver is resolved at file scope, except that a local with a
+        // written type (`p: df.Player`) completes as a value of that type.
+        let receiver = if member {
+            receiver_path(&text[..start - 1]).map(|path| {
+                let (head, rest) = path.split_once('.').map_or((path.as_str(), None), |(h, r)| (h, Some(r)));
+                match locals.iter().find(|l| l.name == head) {
+                    Some(Local { ty: Some(t), .. }) if rest.is_none() => (t.clone(), INSTANCE_COMPLETION_SENTINEL),
+                    // Untyped names (including file-scope `comp`s) resolve at file scope, if at all.
+                    _ => (path.clone(), COMPLETION_SENTINEL),
                 }
+            })
+        } else {
+            Some((String::new(), COMPLETION_SENTINEL))
+        };
+        if let (Some(patched), Some((receiver, sentinel))) = (parsable, receiver) {
+            let dot = if receiver.is_empty() { "" } else { "." };
+            let probe = format!("{patched}\ncomp __flang_probe__ = {receiver}{dot}{sentinel};\n");
+            let probe = if receiver.is_empty() { format!("{patched}\ncomp __flang_probe__ = {sentinel};\n") } else { probe };
+            let a = self.analyze(&root, Some((&path, probe)));
+            for c in a.compiler.completion.iter().flatten().filter(|c| c.label != "__flang_probe__") {
+                push(&mut items, completion_item(c, &a.compiler.sources), '1');
             }
         }
         if !member {
-            items.extend(KEYWORDS.iter().map(|k| CompletionItem {
-                label: k.to_string(),
-                kind: Some(CompletionItemKind::KEYWORD),
-                ..Default::default()
-            }));
+            keywords(&mut items, &mut push);
         }
         Some(CompletionResponse::Array(items))
     }
+}
+
+fn keywords(items: &mut Vec<CompletionItem>, push: &mut impl FnMut(&mut Vec<CompletionItem>, CompletionItem, char)) {
+    for k in KEYWORDS {
+        push(items, CompletionItem { label: k.to_string(), kind: Some(CompletionItemKind::KEYWORD), ..Default::default() }, '2');
+    }
+}
+
+/// A receiver written as a path of plain names (`df`, `df.Player`) ending
+/// just before `text`'s end, or `None` for any other expression.
+fn receiver_path(text: &str) -> Option<String> {
+    let start = text.rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).map_or(0, |i| i + 1);
+    let path = &text[start..];
+    let ok = !path.is_empty()
+        && path.split('.').all(|seg| seg.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_'));
+    ok.then(|| path.to_owned())
+}
+
+struct Local {
+    name: String,
+    kind: CompletionItemKind,
+    /// The written type, as source text.
+    ty: Option<String>,
+}
+
+/// Names declared before the cursor in blocks still open at the cursor,
+/// innermost first, found from tokens alone.
+fn scope_names(before: &str) -> Vec<Local> {
+    use flang::lexer::Tok;
+    let Ok(lexed) = flang::lexer::lex(FileId(0), before, 0) else { return Vec::new() };
+    let spans: Vec<Span> = lexed.iter().map(|(_, s)| *s).collect();
+    let toks: Vec<Tok> = lexed.into_iter().map(|(t, _)| t).collect();
+    // Source text of the type after the `:` at `colon`, up to a top-level `,`, `)`, `=` or `;`.
+    let type_after = |colon: usize| -> Option<String> {
+        let mut depth = 0i32;
+        let mut j = colon + 1;
+        while let Some(t) = toks.get(j) {
+            match t {
+                Tok::LParen | Tok::LBracket => depth += 1,
+                Tok::RParen | Tok::RBracket if depth > 0 => depth -= 1,
+                Tok::Comma | Tok::RParen | Tok::Eq | Tok::Semi | Tok::LBrace if depth == 0 => break,
+                _ => {}
+            }
+            j += 1;
+        }
+        (j > colon + 1).then(|| before[spans[colon + 1].lo as usize..spans[j - 1].hi as usize].to_owned())
+    };
+    let local = |name: String, kind: CompletionItemKind, ty: Option<String>| Local { name, kind, ty };
+    let ident = |i: usize| match toks.get(i) {
+        Some(Tok::Ident(n)) => Some(n.clone()),
+        _ => None,
+    };
+    let mut scopes: Vec<Vec<Local>> = vec![Vec::new()];
+    let mut pending: Vec<Local> = Vec::new();
+    // Paren depth inside a `fn (...)` parameter list, if in one.
+    let mut params: Option<usize> = None;
+    let mut i = 0;
+    while i < toks.len() {
+        let skip_mut = |j: usize| if matches!(toks.get(j), Some(Tok::Mut)) { j + 1 } else { j };
+        match &toks[i] {
+            Tok::Fn => {
+                if let Some(n) = ident(i + 1) {
+                    scopes.last_mut().unwrap().push(local(n, CompletionItemKind::FUNCTION, None));
+                }
+                params = Some(0);
+            }
+            Tok::LParen => {
+                if let Some(d) = params.as_mut() {
+                    *d += 1;
+                }
+            }
+            Tok::RParen => {
+                if let Some(d) = params {
+                    params = if d <= 1 { None } else { Some(d - 1) };
+                }
+            }
+            Tok::Ident(n) if params == Some(1) && matches!(toks.get(i + 1), Some(Tok::Colon)) => {
+                pending.push(local(n.clone(), CompletionItemKind::VARIABLE, type_after(i + 1)));
+            }
+            Tok::Let | Tok::Comp => {
+                let j = skip_mut(i + 1);
+                if let Some(n) = ident(j)
+                    && matches!(toks.get(j + 1), Some(Tok::Eq | Tok::Colon | Tok::Semi) | None)
+                {
+                    let kind = match toks.get(j + 2) {
+                        Some(Tok::Struct | Tok::Union) => CompletionItemKind::STRUCT,
+                        Some(Tok::Fn | Tok::Comp | Tok::Inline) => CompletionItemKind::FUNCTION,
+                        _ => CompletionItemKind::VARIABLE,
+                    };
+                    let ty = if matches!(toks.get(j + 1), Some(Tok::Colon)) { type_after(j + 1) } else { None };
+                    if params == Some(1) {
+                        // `comp name: T` in a parameter list.
+                        pending.push(local(n, CompletionItemKind::VARIABLE, ty));
+                    } else {
+                        scopes.last_mut().unwrap().push(local(n, kind, ty));
+                    }
+                    i = j;
+                }
+            }
+            Tok::For => {
+                if let Some(n) = ident(i + 1) {
+                    pending.push(local(n, CompletionItemKind::VARIABLE, None));
+                }
+            }
+            // `.Variant(binding) =>` in a match arm.
+            Tok::Dot if matches!(
+                (toks.get(i + 1), toks.get(i + 2), toks.get(i + 4), toks.get(i + 5)),
+                (Some(Tok::Ident(_)), Some(Tok::LParen), Some(Tok::RParen), Some(Tok::FatArrow))
+            ) =>
+            {
+                if let Some(n) = ident(i + 3) {
+                    pending.push(local(n, CompletionItemKind::VARIABLE, None));
+                }
+            }
+            Tok::LBrace => {
+                scopes.push(std::mem::take(&mut pending));
+                params = None;
+            }
+            Tok::RBrace => {
+                if scopes.len() > 1 {
+                    scopes.pop();
+                }
+                pending.clear();
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    // Bindings waiting for a block (a match arm without braces) are in scope too.
+    scopes.push(pending);
+    scopes.into_iter().rev().flat_map(|s| s.into_iter().rev()).collect()
 }
 
 // ---- helpers ---------------------------------------------------------------
@@ -562,5 +741,37 @@ fn item_symbol(item: &Item, sources: &SourceMap) -> DocumentSymbol {
         range: span_range(sources, full),
         selection_range: span_range(sources, name.span),
         children,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(before: &str) -> Vec<String> {
+        scope_names(before).into_iter().map(|l| l.name).collect()
+    }
+
+    #[test]
+    fn scope_names_follow_open_blocks() {
+        let src = "comp df = @import(\"df\");
+            fn a(x: DfNum) { let inner = 1; }
+            fn b(comp n: i32, p: df.Player) {
+                for i in 0..n {
+                    let g = \"hi\";
+                    ";
+        let got = names(src);
+        assert_eq!(got[..5], ["g", "i", "p", "n", "b"]);
+        assert!(got.contains(&"df".to_owned()) && got.contains(&"a".to_owned()));
+        assert!(!got.contains(&"inner".to_owned()) && !got.contains(&"x".to_owned()));
+        let p = scope_names(src).into_iter().find(|l| l.name == "p").unwrap();
+        assert_eq!(p.ty.as_deref(), Some("df.Player"));
+    }
+
+    #[test]
+    fn receiver_paths() {
+        assert_eq!(receiver_path("  df.Player").as_deref(), Some("df.Player"));
+        assert_eq!(receiver_path("f(x)"), None);
+        assert_eq!(receiver_path("x = p").as_deref(), Some("p"));
     }
 }
