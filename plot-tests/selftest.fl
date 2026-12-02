@@ -214,6 +214,14 @@ fn auto_float() {
     check_num("f64 1 / 3", (df.f64(rt(1)) / df.f64(rt(3))).bits, @df_raw(4599676419421066581));
     check_num("f64 negative product", (df.f64(rt(-5) / 2) * df.f64(rt(4))).bits, @df_raw(-4601552919265804288));
     check_num("f64 overflow to infinity", (df.f64_bits(@df_raw(9094988921128908188)) * df.f64_bits(@df_raw(4756540486875873280))).bits, @df_raw(9218868437227405312));
+    check_num("f32 from 0.1", df.f32(rt(1) / 10).bits, @df_raw(1036831949));
+    check_num("f32 0.1 + 0.2 is 0.3", (df.f32(rt(1) / 10) + df.f32(rt(2) / 10)).bits, @df_raw(1050253722));
+    check_num("f32 1 / 3", (df.f32(rt(1)) / df.f32(rt(3))).bits, @df_raw(1051372203));
+    check_num("f32 rounds 2^24 + 1", df.f32(rt(16777217)).bits, @df_raw(1266679808));
+}
+
+// IEEE comparisons through the std comparison traits (Question 088), and display.
+fn auto_float_cmp() {
     check("f64 NaN is not equal to itself", df.f64(rt(0)) / df.f64(rt(0)) != df.f64(rt(0)) / df.f64(rt(0)));
     check("f64 -0 equals +0", -df.f64(rt(0)) == df.f64(rt(0)));
     check("f64 compare negatives", df.f64(rt(-5)) < df.f64(rt(-2)));
@@ -223,10 +231,6 @@ fn auto_float() {
     check_num("f64 to_num", (df.f64(rt(3) / 2) * df.f64(rt(2))).to_num(), 3);
     check_text("f64 display, small", (df.f64(rt(1)) / df.f64(rt(3))).display(), "0.333");
     check_text("f64 display, large", df.f64(rt(2)).pow(rt(100)).display(), "1.267e30");
-    check_num("f32 from 0.1", df.f32(rt(1) / 10).bits, @df_raw(1036831949));
-    check_num("f32 0.1 + 0.2 is 0.3", (df.f32(rt(1) / 10) + df.f32(rt(2) / 10)).bits, @df_raw(1050253722));
-    check_num("f32 1 / 3", (df.f32(rt(1)) / df.f32(rt(3))).bits, @df_raw(1051372203));
-    check_num("f32 rounds 2^24 + 1", df.f32(rt(16777217)).bits, @df_raw(1266679808));
 }
 
 fn auto_text() {
@@ -308,6 +312,7 @@ fn run_auto(p: df.Player) {
     auto_big();
     auto_big_ops();
     auto_float();
+    auto_float_cmp();
     auto_text();
     auto_storage(p);
     auto_players(p);
@@ -440,6 +445,7 @@ fn on_chat(e: df.Chat) {
         if msg == "@{want}" { pass(name); } else { fail(name, "you typed {msg}, expected @{want}"); }
     }
     next_step(p);
+    return;
 }
 
 fn on_sneak(e: df.Sneak) {
@@ -452,6 +458,7 @@ fn on_sneak(e: df.Sneak) {
     df.wait(1);
     check("is_sneaking() one tick after the Sneak event", p.is_sneaking());
     next_step(p);
+    return;
 }
 
 comp build = comp fn(ctx: BuildContext) {
