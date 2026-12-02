@@ -278,6 +278,7 @@ dependencies = [
  "logos",
  "num-bigint",
  "serde_json",
+ "strsim",
  "tempfile",
  "tungstenite",
 ]

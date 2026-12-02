@@ -16,6 +16,9 @@ path = "src/lib.rs"
 clap = { version = "=4.5.54", features = ["derive"] }
 # Exact compile-time integer arithmetic (Question 039).
 num-bigint = "=0.4.8"
+# "Did you mean" suggestions: edit distance that counts a swap of two
+# neighbouring letters as one edit (`Jion` -> `Join`).
+strsim = "0.11"
 # Token definitions for the lexer.
 logos = "0.16"
 # Source-labelled diagnostics.

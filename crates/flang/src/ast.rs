@@ -229,7 +229,10 @@ pub enum ExprKind {
     Binary(BinOp, Box<Expr>, Box<Expr>),
     If { cond: Box<Expr>, then: Block, otherwise: Option<Box<Expr>>, comp: bool },
     While { cond: Box<Expr>, body: Block },
-    For { var: Ident, iter: ForIter, body: Block },
+    /// `for`, or `@for` (`comp`: unrolled at compile time, Question 102).
+    For { var: Ident, iter: ForIter, body: Block, comp: bool },
+    /// `[a, b, c]`: a compile-time `List(T)` (Question 101).
+    ListLit(Vec<Expr>),
     Match { scrutinee: Box<Expr>, arms: Vec<MatchArm> },
     Block(Block),
     Break(Option<Box<Expr>>),

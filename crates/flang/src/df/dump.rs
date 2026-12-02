@@ -72,17 +72,29 @@ impl Dump {
         let mut actions = Vec::new();
         for action in raw["actions"].as_array().unwrap() {
             let Some(block) = block_ids.get(action["codeblockName"].as_str().unwrap_or("")) else { continue };
-            let mut layouts = vec![Vec::new()];
+            // The dump's argument list is a sequence of groups separated by
+            // blank text rows; within a group, "OR" rows separate alternatives.
+            // A layout takes one alternative from every group, in order:
+            // SetItemTag is (VARIABLE, ITEM?, TEXT) then (NUMBER or TEXT).
+            let mut groups: Vec<Vec<Vec<ArgSpec>>> = vec![vec![Vec::new()]];
             for arg in action["icon"]["arguments"].as_array().into_iter().flatten() {
                 match arg.get("type").and_then(Value::as_str) {
-                    None => layouts.push(Vec::new()),
+                    None if arg["text"].as_str() == Some("OR") => groups.last_mut().unwrap().push(Vec::new()),
+                    None => groups.push(vec![Vec::new()]),
                     Some("NONE") => {}
-                    Some(ty) => layouts.last_mut().unwrap().push(ArgSpec {
+                    Some(ty) => groups.last_mut().unwrap().last_mut().unwrap().push(ArgSpec {
                         ty: ty.to_owned(),
                         plural: arg["plural"].as_bool().unwrap_or(false),
                         optional: arg["optional"].as_bool().unwrap_or(false),
                     }),
                 }
+            }
+            let mut layouts: Vec<Vec<ArgSpec>> = vec![Vec::new()];
+            for group in groups {
+                layouts = layouts
+                    .iter()
+                    .flat_map(|before| group.iter().map(move |alt| before.iter().chain(alt).cloned().collect()))
+                    .collect();
             }
             let tags = action["tags"]
                 .as_array()
@@ -258,18 +270,7 @@ impl Dump {
 }
 
 pub fn edit_distance(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for i in 1..=a.len() {
-        let mut cur = vec![i; b.len() + 1];
-        for j in 1..=b.len() {
-            let cost = usize::from(a[i - 1] != b[j - 1]);
-            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
-        }
-        prev = cur;
-    }
-    prev[b.len()]
+    strsim::osa_distance(a, b)
 }
 
 /// Does an argument of DF kind `have` fit a slot of DF type `want`?

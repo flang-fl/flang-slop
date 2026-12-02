@@ -25,6 +25,50 @@ inline fn sound_pitched(comp id: str, comp pitch: f64, comp volume: f64) -> DfSo
 inline fn item(comp id: str) -> DfItem { @item(id) }
 inline fn items(comp id: str, comp count: i32) -> DfItem { @item(id, count) }
 
+// An item for a menu (or to give), built step by step; each step is one
+// Set Variable block:
+//
+//     df.icon("anvil").named("<gold>Forge").line("<gray>Buy upgrades").glowing()
+comp Icon = struct {
+    item: DfItem,
+
+    inline fn named(self: Icon, name: DfStyled) -> Icon {
+        Icon { item = @dfir set_var "SetItemName" args(@out(DfItem), self.item, name) }
+    }
+    // Adds a line below the name.
+    inline fn line(self: Icon, text: DfStyled) -> Icon {
+        Icon { item = @dfir set_var "AddItemLore" args(@out(DfItem), self.item, text) }
+    }
+    // The stack size (1-99), shown as a number on the item.
+    inline fn count(self: Icon, n: DfNum) -> Icon {
+        Icon { item = @dfir set_var "SetItemAmount" args(@out(DfItem), self.item, n) }
+    }
+    inline fn glowing(self: Icon) -> Icon {
+        Icon { item = @dfir set_var "SetItemGlowing" args(@out(DfItem), self.item) tags("Glowing" = "Enable") }
+    }
+    // A hidden text tag, read back with `df.item_tag` (or `e.clicked_tag`
+    // in a menu click): say what a menu button does on the button itself.
+    inline fn tag(self: Icon, name: DfString, value: DfString) -> Icon {
+        Icon { item = @dfir set_var "SetItemTag" args(@out(DfItem), self.item, name, value) }
+    }
+    // Hides the lines Minecraft adds to the tooltip (enchantments,
+    // attributes, ...), keeping the name and the lore. ("Hide all" would
+    // hide the lore too: it is a component like the others.)
+    inline fn plain(self: Icon) -> Icon {
+        Icon { item = @dfir set_var "HiddenComponents" args(@out(DfItem), self.item, "minecraft:lore") tags("Hiding Mode" = "Hide all except") }
+    }
+};
+inline fn icon(comp id: str) -> Icon { Icon { item = @item(id) } }
+
+// The text tag `name` of an item (set with `Icon.tag`), or `.None` when the
+// item has no such text tag.
+inline fn item_tag(item: DfItem, name: DfString) -> Option(DfString) {
+    // DiamondFire gives 0 for a missing tag.
+    let raw: DfString = @dfir set_var "GetItemTag" args(@out(DfString), item, name);
+    let tag: Option(DfString) = if @dfir if_var "VarIsType" args(raw) tags("Variable Type" = "String") { .Some(raw) } else { .None };
+    tag
+}
+
 // MiniMessage-styled text from plain text.
 inline fn styled(text: DfString) -> DfStyled { @styled(text) }
 
@@ -151,6 +195,35 @@ comp Player = struct {
         @dfir player_action "SetBossBar" args(title, current, max, slot) tags(..default);
         reset_selection();
     }
+    // ---- menus ----
+    //
+    // A menu is a chest-like inventory of 3 or 6 rows. Slots count from 0,
+    // left to right and top to bottom, 9 per row. Clicks in a menu run the
+    // ClickMenuSlot event (`e.slot()`); items cannot be taken out.
+
+    // Opens an empty menu; fill it with `set_menu_item`. Opening another
+    // menu replaces it.
+    inline fn open_menu(self: Player, title: DfStyled, comp rows: i32) {
+        @if rows != 3 && rows != 6 { @compile_error("a menu has 3 or 6 rows, not {rows}"); }
+        self.select();
+        @dfir player_action "ShowInv";
+        @if rows == 6 { @dfir player_action "ExpandInv"; }
+        @dfir player_action "SetInvName" args(title) tags(..default);
+        reset_selection();
+    }
+    // Shows `icon` in a slot of the open menu (nothing happens without one).
+    inline fn set_menu_item(self: Player, slot: DfNum, icon: Icon) {
+        self.select();
+        @dfir player_action "SetMenuItem" args(slot + 1, icon.item);
+        reset_selection();
+    }
+    inline fn close_menu(self: Player) {
+        self.select();
+        @dfir player_action "CloseInv" tags(..default);
+        reset_selection();
+    }
+    inline fn give_icon(self: Player, icon: Icon) { self.give(icon.item); }
+
     inline fn remove_boss_bar(self: Player, slot: DfNum) {
         self.select();
         @dfir player_action "RemoveBossBar" args(slot);
@@ -716,6 +789,39 @@ comp PlayerEvent = comp fn(comp name: str, comp cancellable: bool) -> type {
             @if !cancellable { @compile_error("the {name} event cannot be cancelled"); }
             @dfir game_action "CancelEvent";
         }
+        // The clicked menu slot, counted from 0 (ClickMenuSlot only).
+        inline fn slot(self: Self) -> DfNum {
+            @if name != "ClickMenuSlot" { @compile_error("only the ClickMenuSlot event has a clicked slot; this is {name}"); }
+            let index: DfNum = @dfir game_value "Event Clicked Slot Index" target "Default";
+            index - 1
+        }
+        // The item in the clicked slot (ClickMenuSlot only).
+        inline fn clicked_item(self: Self) -> DfItem {
+            @if name != "ClickMenuSlot" { @compile_error("only the ClickMenuSlot event has a clicked item; this is {name}"); }
+            @dfir game_value "Event Clicked Slot Item" target "Default"
+        }
+        // A text tag of the clicked item (`Icon.tag`), or `.None` (ClickMenuSlot only).
+        inline fn clicked_tag(self: Self, tag: DfString) -> Option(DfString) {
+            @if name != "ClickMenuSlot" { @compile_error("only the ClickMenuSlot event has a clicked item; this is {name}"); }
+            let item: DfItem = @dfir game_value "Event Clicked Slot Item" target "Default";
+            item_tag(item, tag)
+        }
+        // How the slot was clicked: "left", "shift_left", "right",
+        // "shift_right", "double_left", "drop", "swap_hotbar", ...
+        // (ClickMenuSlot only).
+        inline fn click_type(self: Self) -> DfString {
+            @if name != "ClickMenuSlot" { @compile_error("only the ClickMenuSlot event has a click type; this is {name}"); }
+            @dfir game_value "Inventory Event Click Type" target "Default"
+        }
+        // A right click, with or without shift.
+        inline fn is_right_click(self: Self) -> bool {
+            @if name != "ClickMenuSlot" { @compile_error("only the ClickMenuSlot event has a click type; this is {name}"); }
+            // (Not `self.click_type()`: checking the std without a caller
+            // would then also report click_type's guard.)
+            let kind: DfString = @dfir game_value "Inventory Event Click Type" target "Default";
+            contains(kind, "right")
+        }
+
         // The chat message the player sent (Chat event only).
         inline fn message(self: Self) -> DfString {
             @if name != "Chat" { @compile_error("only the Chat event has a message; this is {name}"); }

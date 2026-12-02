@@ -101,12 +101,15 @@
 - A parameter marked `mut` gives the function exclusive access to the caller's variable for the duration of the call; the argument must be a mutable place and the call site marks it (`f(mut x)`), except for a method's `mut self`. Such access cannot outlive the call. On DiamondFire it is a variable parameter. [Question 098, answer A](098_Changing_a_value_through_a_call.md)
 - `xs.get(i)` and `d.get(k)` return `Option(T)`; `xs[i]` and `d[k]` are unchecked reads whose result is unspecified when the element is missing. [Question 099, answer B](099_Reading_list_and_dictionary_elements.md)
 - A function may return a place, written `-> mut T`; the caller may read, assign or change it in place. A storage handle's `index` returns its stored variable as a place, so `profiles[p].gear.push(x)` and `coins[p] += 5` change stored values directly. [Question 100, answer B](100_Changing_stored_values_in_place.md)
+- A compile-time sequence is written `[a, b, c]` and has the compile-time-only type `List(T)`, whose length is not part of the type; it is immutable and offers its length, 0-based indexing and concatenation. [Question 101, answer A](101_Compile_time_sequences.md)
+- `@for x in sequence { ... }` is unrolled at compile time: the body is generated once per element, with `x` known during compilation in each copy. [Question 102, answer A](102_Compile_time_loops.md)
+- Runtime code may index a compile-time sequence with a runtime value; the compiler chooses the runtime representation and reads only the fields used. [Question 103, answer A](103_Runtime_copies_of_compile_time_tables.md)
 - A trait's type parameters are chosen by its users; a type fixed by each implementation, such as an operator's result, is an associated type, unique for a given implementing type and parameters. [Question 093, answer A](093_Trait_parameters_and_result_types.md)
 - A trait may require other traits; implementing it requires separate implementations of each, and code using it may use their members. The std's total order requires total equality and the partial order. [Question 094, answer A](094_Supertraits.md)
 - An implementation of a trait for a type must live in the trait's file, the type's file, or the file of a type used as one of the trait's arguments (orphan rule, as Rust's RFC 2451). [Question 095, answer A with qualification](095_Who_may_implement_a_trait_for_a_type.md)
 - The standard library marks operator traits for the compiler with a std-only marker. [Question 096, answer A](096_How_the_compiler_finds_operator_traits.md)
 - DiamondFire lists and dictionaries are typed native collections, provisionally `DfList(T)` and `DfDict(K, V)`, indexed from 0; the compiler converts to DiamondFire's 1-based indices. For now a struct inside a collection is stored as a dictionary from field name to value, except that a struct with a single runtime field is stored as that field's value; a later opt-in may store such collections as parallel lists. [Question 085, answer A with qualification](085_DiamondFire_lists_and_dictionaries.md)
-- Game data tables are defined in source and expanded at compile time, and the compiler also generates a runtime copy where code looks entries up by a runtime value. How the runtime copy is requested remains open. [Question 086, answer C](086_Where_game_data_tables_live.md)
+- Game data tables are defined in source and expanded at compile time, and the compiler also generates a runtime copy where code looks entries up by a runtime value. The runtime copy is inferred where code indexes a table with a runtime value ([Question 103](103_Runtime_copies_of_compile_time_tables.md)). [Question 086, answer C](086_Where_game_data_tables_live.md)
 - On DiamondFire, a standard-library call, provisionally `df.spawn(f, args...)`, runs an ordinary function as a process: the caller evaluates the arguments and continues without waiting, and the process keeps the caller's targets. This does not settle the language-wide concurrency model (Question 058). [Question 087, answer A](087_DiamondFire_processes.md)
 
 ## Question index
@@ -210,5 +213,8 @@
 - [098: How does a function change its caller's value?](098_Changing_a_value_through_a_call.md)
 - [099: How are list and dictionary elements read?](099_Reading_list_and_dictionary_elements.md)
 - [100: How are stored values changed in place?](100_Changing_stored_values_in_place.md)
+- [101: How are compile-time sequences written?](101_Compile_time_sequences.md)
+- [102: How is a compile-time (unrolled) loop written?](102_Compile_time_loops.md)
+- [103: How does runtime code index a compile-time table?](103_Runtime_copies_of_compile_time_tables.md)
 
 Decisions made in the question files will be reflected here as the language takes shape.

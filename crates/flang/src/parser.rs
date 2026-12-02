@@ -509,18 +509,18 @@ impl Parser {
                 let body = self.block()?;
                 ExprKind::While { cond: Box::new(cond), body }
             }
-            Tok::For => {
+            Tok::For => return self.for_expr(false),
+            Tok::LBracket => {
                 self.bump();
-                let var = self.ident()?;
-                self.expect(Tok::In, "`in`")?;
-                let first = self.expr_no_struct()?;
-                let iter = if self.eat(&Tok::DotDot) {
-                    ForIter::Range(Box::new(first), Box::new(self.expr_no_struct()?))
-                } else {
-                    ForIter::Expr(Box::new(first))
-                };
-                let body = self.block()?;
-                ExprKind::For { var, iter, body }
+                let mut items = Vec::new();
+                while !self.is(&Tok::RBracket) {
+                    items.push(self.expr()?);
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Tok::RBracket, "`]`")?;
+                ExprKind::ListLit(items)
             }
             Tok::Match => {
                 self.bump();
@@ -604,6 +604,10 @@ impl Parser {
                         self.pos -= 1;
                         return self.if_expr(true);
                     }
+                    "for" => {
+                        self.pos -= 1;
+                        return self.for_expr(true);
+                    }
                     "dfir" => ExprKind::Dfir(Box::new(self.dfir()?)),
                     _ => {
                         let args = if self.is(&Tok::LParen) { self.call_args()? } else { Vec::new() };
@@ -626,6 +630,22 @@ impl Parser {
 
     fn starts_expr(&self) -> bool {
         !matches!(self.peek(), None | Some(Tok::Semi | Tok::RBrace | Tok::Comma | Tok::RParen))
+    }
+
+    /// `for x in a..b { }`, `for x in xs { }`, or `@for ...` (`comp`).
+    fn for_expr(&mut self, comp: bool) -> DResult<Expr> {
+        let start = self.span();
+        self.bump(); // `for` or `@for`
+        let var = self.ident()?;
+        self.expect(Tok::In, "`in`")?;
+        let first = self.expr_no_struct()?;
+        let iter = if self.eat(&Tok::DotDot) {
+            ForIter::Range(Box::new(first), Box::new(self.expr_no_struct()?))
+        } else {
+            ForIter::Expr(Box::new(first))
+        };
+        let body = self.block()?;
+        Ok(Expr { kind: ExprKind::For { var, iter, body, comp }, span: start.to(self.prev_span()) })
     }
 
     fn if_expr(&mut self, comp: bool) -> DResult<Expr> {

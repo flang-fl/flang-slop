@@ -14,6 +14,48 @@ cargo run -p flang -- build plot-tests/bench.fl --place
 
 Type `@bench` in chat (`@bench small` or `@bench large` for 50 or 1000 operations per batch). Each operation is timed with `df.micros()` (DF's *Microseconds Since Startup*, with nanosecond decimals) in batches of one tick each, separated by waits. An empty loop is timed and subtracted. Each type is shown as a multiple of DfNum's time ("Big 117×"), with its own µs per operation.
 
+## Clicker game: `clicker.fl`
+
+A small game built on `clicker_num.fl` (coins of any size) and an upgrade table written once as compile-time data (questions 086, 101–103).
+
+```bash
+cargo run -p flang -- build plot-tests/clicker.fl --place
+```
+
+Right-click to earn coins; type `@shop` for the upgrades and `@buy <id>` (such as `@buy glove`) to buy a level. Passive income arrives every second, with the balance in the action bar. Coins and levels are saved per player. Adding a row to `UPGRADES` adds the upgrade everywhere; players who joined before get it at level 0.
+
+`scripts/float_check/check_clicker_game.py` plays it in the simulator: joining, clicking, buying, the shop text, 70 prices against exact integers, and income.
+
+## Incremental game: `starforge.fl`
+
+An active incremental game: you hammer fallen stars on an anvil. Nothing is earned while you wait.
+
+```bash
+cargo run -p flang -- build plot-tests/starforge.fl --place
+```
+
+- **Playing:**
+  - Right-click strikes the anvil.
+  - Striking builds heat, which multiplies sparks and fades by half each second, so it settles at a level set by your click speed and heat upgrades. At 100 heat the metal turns white-hot (×5 for four seconds).
+  - Balanced for 14–20 clicks per second: by a rough model, the first quench comes after 11–18 minutes and the first reforge after 2–4 hours.
+  - Crits multiply a strike.
+  - A falling star pays out if you sneak within three seconds.
+- **The menu (press F):**
+  - It has the three shops, quench and reforge (each with a confirmation screen), your records, and how to play.
+  - In a shop, left-click buys one level and right-click buys as many as you can afford.
+  - Each upgrade's item shows its level in the name, which is yellow if you can afford it, red if not, and green when fully upgraded. Affordable items glow.
+  - The lore has a line of description, what the upgrade gives now and at the next level, and the cost (with your balance if you're short).
+  - Each button carries its action in a hidden item tag, and shop items also carry their upgrade id. A click reads the clicked item's tags, so the layout can change without touching the click code.
+- **Three layers:**
+  - Forge upgrades are bought with sparks.
+  - Quenching resets them for temper, which boosts sparks and buys temper upgrades.
+  - Reforging resets those for starmetal, which buys permanent runes.
+- **Saves stay compatible:**
+  - Levels are stored by upgrade id, so new upgrades start at level 0 and the table order doesn't matter.
+  - New saved values get a step in `migrate` and a higher `SAVE_VERSION`. The comment at the top of the file explains how.
+
+`scripts/float_check/check_starforge.py` plays it in the simulator through the menus. It covers heat, the shops, crits, stars and both resets. Given a second build with an added upgrade and a new saved value, it also checks that the old save still works.
+
 ## `selftest.fl`
 
 ```bash

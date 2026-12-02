@@ -90,6 +90,49 @@ fn h(e: df.Join) {
 - **Stored values (Question 100):** a per-player handle's value is a place. `profiles[p].gear.push(x)`, `coins[p] += 5` and `add_gear(mut profiles[p].gear, x)` change the stored variable directly, without copying it out and back. `handle.get(p)` is still a copy. Functions can return places too: `inline fn f(...) -> mut T` ending with a `mut` parameter, a storage variable or another such call.
 - **Where the methods live:** they are flang code in the standard library (`std/df_core.fl`), found through `@lang("DfList", ...)` and `@lang("DfDict", ...)`.
 
+### Data tables
+
+Game data such as the upgrade list is written once in source as a compile-time `List(T)` (questions 086, 101–103):
+
+```flang
+comp Upgrade = struct { name: DfString, price: DfNum, growth: DfNum };
+comp UPGRADES: List(Upgrade) = [
+    Upgrade { name = "Oxygen Tank", price = 50, growth = 1.15 },
+    Upgrade { name = "Fins", price = 120, growth = 1.25 },
+];
+
+fn open_shop(p: df.Player) {
+    @for u in UPGRADES { p.send("{u.name}: {u.price}"); }   // unrolled: constants in each copy
+}
+fn price_in_slot(slot: DfNum) -> DfNum { UPGRADES[slot].price }  // runtime index
+```
+
+- **Compile-time lists:** `[a, b]` has type `List(T)`. Lists offer `len()`, `xs[i]` and `xs + ys`, and `push` on a `comp mut` binding. Their elements must be known during compilation.
+- **`@for`:** generates its body once per element; a plain `for` over a compile-time list is an error that suggests `@for`.
+- **Runtime indexes:** `UPGRADES[slot]` with a runtime `slot` builds a DiamondFire list of each field it reads, where it is used: two blocks per field, and fields that are never read cost nothing. The elements need DiamondFire types (`DfNum`, `DfString`, unions of those) for this.
+
+### Menus and items
+
+Inventory menus are opened per player, filled slot by slot, and answered through the `ClickMenuSlot` event. Slots count from 0, 9 per row. Items for menus are built as `df.Icon`s, and each step is one Set Variable block:
+
+```flang
+fn open_shop(p: df.Player) {
+    p.open_menu("<gold>Shop", 3);                     // 3 or 6 rows
+    p.set_menu_item(13, df.icon("anvil").named("<gold>Forge").line("<gray>Buy upgrades").tag("do", "forge").plain());
+}
+fn on_click(e: df.ClickMenuSlot) {
+    match e.clicked_tag("do") {
+        .Some(action) => { if action == "forge" { open_forge(e.player()); } }
+        .None => {}                                  // a label: no tag
+    }
+}
+```
+
+- **Icons:** `named`, `line` (a lore line), `count`, `glowing`, `plain` (hides the lines Minecraft adds), and `tag(name, value)` (a hidden text tag).
+- **Telling buttons apart:** tag each button with what it does and read the tag on click, rather than decoding slot numbers. The layout can then change freely, and an untagged item does nothing. `df.item_tag(item, name)` returns an `Option`; DiamondFire's own `0` for a missing tag becomes `.None`.
+- **Players:** `open_menu`, `set_menu_item` (redraws a slot of the open menu without reopening it), `close_menu`, `give_icon`.
+- **Click events:** `clicked_item()`, `clicked_tag(name)`, `slot()`, `click_type()` (`"left"`, `"shift_right"`, ...) and `is_right_click()`. Items can't be taken out of a menu.
+
 ## Repository layout
 
 - `crates/flang` — compiler library and `flang` CLI.

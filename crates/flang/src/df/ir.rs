@@ -911,7 +911,7 @@ fn is_temp(name: &str) -> bool {
 fn collect_simple_assigns(ops: &[Op], out: &mut Vec<String>) {
     for op in ops {
         match op {
-            Op::Action(a) if a.block == "set_var" && a.action == "=" => {
+            Op::Action(a) if a.block == "set_var" && (a.action == "=" || a.action == "CreateList" || is_pure(a)) => {
                 if let Some(Item::Var { name, scope: Scope::Line }) = a.args.first() {
                     out.push(name.clone());
                 }
@@ -943,7 +943,7 @@ fn count_mentions(ops: &[Op], var: &str) -> usize {
 
 fn remove_assigns(ops: &mut Vec<Op>, dead: &[String]) {
     ops.retain(|op| {
-        !matches!(op, Op::Action(a) if a.block == "set_var" && (a.action == "=" || changes_in_place(a))
+        !matches!(op, Op::Action(a) if a.block == "set_var" && (a.action == "=" || a.action == "CreateList" || is_pure(a) || changes_in_place(a))
             && matches!(a.args.first(), Some(Item::Var { name, scope: Scope::Line }) if dead.contains(name)))
     });
     for op in ops.iter_mut() {

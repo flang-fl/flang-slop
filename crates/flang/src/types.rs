@@ -32,6 +32,8 @@ pub enum Ty {
     DfList(u32),
     /// Index into `Compiler::dicts` (key and value types).
     DfDict(u32),
+    /// A compile-time list (Question 101): index into `Compiler::clists`.
+    List(u32),
     /// Any DiamondFire value: the parts of a struct stored in a collection
     /// (Question 085). Not nameable in source.
     DfAny,
@@ -212,6 +214,8 @@ pub enum Val {
     Trait(u32),
     /// A compiler-implemented method bound to its receiver.
     Builtin(&'static str, Box<Val>),
+    /// A compile-time list (Question 101).
+    List(Ty, Rc<Vec<Val>>),
 }
 
 impl Val {

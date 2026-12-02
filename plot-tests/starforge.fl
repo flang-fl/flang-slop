@@ -1,0 +1,722 @@
+// Starforge: an active incremental game. You are a smith hammering fallen
+// stars on an anvil.
+//
+// Build and place:  cargo run -p flang -- build plot-tests/starforge.fl --place
+//
+// Playing:
+//   right-click     strike the anvil for sparks
+//   sneak           catch a falling star while one is falling
+//   F (swap hands)  open the Starforge menu: the shops, quench, reforge, records
+//
+// In a shop, left-click an upgrade to buy one level and right-click to buy
+// as many as you can afford.
+//
+// Nothing happens while you wait: sparks only come from striking.
+//
+// Heat: every strike adds heat, which multiplies sparks (x1 at 0, x3 at 100).
+// Heat fades by half each second, so it settles where your striking keeps
+// it: faster striking and heat upgrades settle higher. At 100 the metal turns
+// white-hot: x5 for four seconds, then it drops back. Crits multiply a strike. A falling star
+// gives a large reward if you sneak within three seconds.
+//
+// ---- Extending the game and keeping old saves working ----------------------
+//
+// * Upgrades: add a row to FORGE, TEMPER or RUNES. Levels are saved in a
+//   dictionary keyed by the upgrade's `id`, so a new upgrade starts at level 0
+//   for everyone, and order does not matter. Never reuse or rename an `id`
+//   (a renamed upgrade starts again at 0; the old level is ignored).
+// * New effects: add a variant to `Effect`, a field to `Stats`, and its arm
+//   in `compute_stats`.
+// * New saved values: add a handle below, then a step in `migrate` that gives
+//   it a starting value, and raise SAVE_VERSION. Each player's saved
+//   `version` says which steps already ran.
+
+comp df = @import("df");
+comp Big = df.Big;
+
+// ---- the upgrade tables ----------------------------------------------------------
+
+comp Effect = union {
+    // +n sparks per strike, per level.
+    Strike: DfNum,
+    // +n heat per strike, per level.
+    Bellows: DfNum,
+    // Heat fades n (a share, 0.01 = 1%) less per second, per level.
+    Insulation: DfNum,
+    // +n % crit chance, per level.
+    CritChance: DfNum,
+    // +n to the crit multiplier (x2 at the start), per level.
+    CritPower: DfNum,
+    // +n % chance per strike that a star falls, per level.
+    StarChance: DfNum,
+    // +n x a caught star's reward, per level.
+    StarPower: DfNum,
+    // +n x sparks (added up), per level.
+    Mult: DfNum,
+    // x n sparks, per level (multiplied).
+    Double: DfNum,
+    // +n x temper from quenching, per level.
+    QuenchGain: DfNum,
+    // Start with n sparks after a reset, per level.
+    HeadStart: DfNum,
+    // n % chance that a strike counts twice.
+    Echo: DfNum,
+    // After white-hot, heat drops to n instead of 0.
+    Embers: DfNum,
+    // Seconds a falling star stays catchable.
+    LongStar: DfNum,
+};
+
+comp Upgrade = struct {
+    id: DfString,
+    name: DfString,
+    // One line of flavour for the shop; the numbers come from `effect`.
+    desc: DfString,
+    // Shown in the shop.
+    icon: DfItem,
+    // Price of level 1; each level multiplies it by `growth`.
+    base: DfNum,
+    growth: DfNum,
+    // Highest level; 0 means no limit.
+    max: DfNum,
+    effect: Effect,
+};
+
+// Bought with sparks; reset by quenching.
+comp FORGE: List(Upgrade) = [
+    Upgrade { id = "hammer", name = "Heavier Hammer", desc = "A heavier head throws more sparks.", icon = df.item("mace"), base = 15, growth = 1.18, max = 0, effect = .Strike(1) },
+    Upgrade { id = "bellows", name = "Bellows", desc = "Pump the fire: heat builds faster.", icon = df.item("campfire"), base = 100, growth = 1.6, max = 10, effect = .Bellows(0.1) },
+    Upgrade { id = "whetstone", name = "Whetstone", desc = "A keener edge lands more crits.", icon = df.item("grindstone"), base = 300, growth = 1.5, max = 20, effect = .CritChance(2) },
+    Upgrade { id = "tongs", name = "Insulated Tongs", desc = "Hold the heat in: it fades slower.", icon = df.item("shears"), base = 800, growth = 1.8, max = 5, effect = .Insulation(0.02) },
+    Upgrade { id = "twin", name = "Twin Hammers", desc = "A second hammer for your off hand.", icon = df.item("iron_block"), base = 2500, growth = 1.4, max = 0, effect = .Mult(0.25) },
+    Upgrade { id = "grind", name = "Keen Grind", desc = "Crits bite deeper.", icon = df.item("flint"), base = 8000, growth = 1.8, max = 0, effect = .CritPower(0.5) },
+    Upgrade { id = "telescope", name = "Telescope", desc = "Spot more falling stars.", icon = df.item("spyglass"), base = 20000, growth = 2.2, max = 10, effect = .StarChance(0.2) },
+    Upgrade { id = "anvil", name = "Star Anvil", desc = "An anvil forged from a fallen star.", icon = df.item("anvil"), base = 1000000, growth = 25, max = 0, effect = .Double(2) },
+];
+
+// Bought with temper; reset by reforging.
+comp TEMPER: List(Upgrade) = [
+    Upgrade { id = "edge", name = "Tempered Edge", desc = "Tempered steel doubles every spark.", icon = df.item("netherite_sword"), base = 1, growth = 4, max = 0, effect = .Double(2) },
+    Upgrade { id = "steady", name = "Steady Hand", desc = "Crits come more often.", icon = df.item("feather"), base = 2, growth = 2.5, max = 10, effect = .CritChance(3) },
+    Upgrade { id = "kiln", name = "Kiln", desc = "A kiln keeps the metal glowing.", icon = df.item("blast_furnace"), base = 3, growth = 2.5, max = 5, effect = .Bellows(0.15) },
+    Upgrade { id = "insight", name = "Smith's Insight", desc = "Quench wisely for more temper.", icon = df.item("enchanted_book"), base = 5, growth = 3, max = 0, effect = .QuenchGain(0.25) },
+    Upgrade { id = "comet", name = "Comet Lure", desc = "Lure comets down to your forge.", icon = df.item("fire_charge"), base = 4, growth = 2.5, max = 10, effect = .StarChance(0.3) },
+    Upgrade { id = "stockpile", name = "Stockpile", desc = "Begin every run with sparks saved.", icon = df.item("chest"), base = 8, growth = 5, max = 5, effect = .HeadStart(100000) },
+];
+
+// Bought with starmetal; kept forever.
+comp RUNES: List(Upgrade) = [
+    Upgrade { id = "echo", name = "Rune of Echoes", desc = "Some strikes ring out twice.", icon = df.item("echo_shard"), base = 1, growth = 2, max = 3, effect = .Echo(15) },
+    Upgrade { id = "embers", name = "Rune of Embers", desc = "The forge never fully cools.", icon = df.item("magma_cream"), base = 2, growth = 1, max = 1, effect = .Embers(60) },
+    Upgrade { id = "lodestar", name = "Rune of the Lodestar", desc = "Stars fall right into your hands.", icon = df.item("lodestone"), base = 1, growth = 2, max = 5, effect = .StarPower(1) },
+    Upgrade { id = "patience", name = "Rune of Patience", desc = "Falling stars linger longer.", icon = df.item("clock"), base = 2, growth = 3, max = 2, effect = .LongStar(2) },
+    Upgrade { id = "starmetal", name = "Starmetal Hammer", desc = "A hammer of pure starmetal.", icon = df.item("netherite_ingot"), base = 3, growth = 3, max = 0, effect = .Double(3) },
+];
+
+// ---- saved state -----------------------------------------------------------------
+
+comp SAVE_VERSION = 1;
+comp version = df.PerPlayer(DfNum) { name = "sf.version", saved = true };
+
+comp sparks = df.PerPlayer(Big) { name = "sf.sparks", saved = true };
+// Sparks earned since the last quench: decides the temper a quench gives.
+comp run_sparks = df.PerPlayer(Big) { name = "sf.run_sparks", saved = true };
+comp temper = df.PerPlayer(Big) { name = "sf.temper", saved = true };
+// Temper earned since the last reforge: decides the starmetal.
+comp run_temper = df.PerPlayer(Big) { name = "sf.run_temper", saved = true };
+comp starmetal = df.PerPlayer(Big) { name = "sf.starmetal", saved = true };
+// Upgrade levels by id; a missing id is level 0.
+comp levels = df.PerPlayer(DfDict(DfString, DfNum)) { name = "sf.levels", saved = true };
+
+comp strikes = df.PerPlayer(DfNum) { name = "sf.strikes", saved = true };
+comp stars_caught = df.PerPlayer(DfNum) { name = "sf.stars", saved = true };
+comp quenches = df.PerPlayer(DfNum) { name = "sf.quenches", saved = true };
+comp reforges = df.PerPlayer(DfNum) { name = "sf.reforges", saved = true };
+
+// Brings a player's save up to SAVE_VERSION, one step at a time.
+fn migrate(p: df.Player) {
+    if version[p] < 1 {
+        sparks[p] = df.big(0);
+        run_sparks[p] = df.big(0);
+        temper[p] = df.big(0);
+        run_temper[p] = df.big(0);
+        starmetal[p] = df.big(0);
+        levels[p] = df.dict(DfString, DfNum);
+    }
+    // Later versions add steps here:  if version[p] < 2 { ... }
+    version[p] = @num(SAVE_VERSION);
+}
+
+// ---- this session (not saved) ------------------------------------------------
+
+comp heat = df.PerPlayer(DfNum) { name = "sf.heat", saved = false };
+// Ticks of white-hot left.
+comp white_hot = df.PerPlayer(DfNum) { name = "sf.white_hot", saved = false };
+// Ticks left to catch the falling star; 0 when none is falling.
+comp star_ticks = df.PerPlayer(DfNum) { name = "sf.star", saved = false };
+comp stats = df.PerPlayer(Stats) { name = "sf.stats", saved = false };
+
+// ---- effects ---------------------------------------------------------------------
+
+// Everything the upgrades add up to, computed when levels change.
+comp Stats = struct {
+    base: DfNum,
+    heat_gain: DfNum,
+    // Heat lost per second.
+    cooling: DfNum,
+    crit_chance: DfNum,
+    crit_power: DfNum,
+    star_chance: DfNum,
+    star_power: DfNum,
+    star_seconds: DfNum,
+    quench_mult: DfNum,
+    head_start: DfNum,
+    echo: DfNum,
+    ember_floor: DfNum,
+    // The product of every sparks multiplier.
+    mult: Big,
+};
+
+fn level(p: df.Player, id: DfString) -> DfNum {
+    match levels[p].get(id) {
+        .Some(n) => n,
+        .None => 0,
+    }
+}
+
+fn compute_stats(p: df.Player) -> Stats {
+    let mut base: DfNum = 1;
+    let mut heat_gain: DfNum = 2;
+    // The share of heat lost per second.
+    let mut cooling: DfNum = 0.5;
+    let mut crit_chance: DfNum = 5;
+    let mut crit_power: DfNum = 2;
+    let mut star_chance: DfNum = 0.5;
+    let mut star_power: DfNum = 1;
+    let mut star_seconds: DfNum = 3;
+    let mut quench_mult: DfNum = 1;
+    let mut head_start: DfNum = 0;
+    let mut echo: DfNum = 0;
+    let mut ember_floor: DfNum = 0;
+    let mut added: DfNum = 1;
+    let mut mult = df.big(1);
+    // One step per upgrade, with its effect chosen during compilation.
+    @for u in FORGE + TEMPER + RUNES {
+        let n = level(p, u.id);
+        match u.effect {
+            .Strike(k) => { base += k * n; }
+            .Bellows(k) => { heat_gain += k * n; }
+            .Insulation(k) => { cooling -= k * n; }
+            .CritChance(k) => { crit_chance += k * n; }
+            .CritPower(k) => { crit_power += k * n; }
+            .StarChance(k) => { star_chance += k * n; }
+            .StarPower(k) => { star_power += k * n; }
+            .Mult(k) => { added += k * n; }
+            .Double(k) => { if n > 0 { mult = mult * df.big(k).pow(n); } }
+            .QuenchGain(k) => { quench_mult += k * n; }
+            .HeadStart(k) => { head_start += k * n; }
+            .Echo(k) => { echo += k * n; }
+            .Embers(k) => { if n > 0 { ember_floor = k; } }
+            .LongStar(k) => { star_seconds += k * n; }
+        }
+    }
+    // Unspent temper: +2% each. Starmetal: +100% each.
+    mult = mult * added * (temper[p] * 0.02 + 1) * (starmetal[p] + 1);
+    Stats {
+        base = base, heat_gain = heat_gain, cooling = cooling, crit_chance = crit_chance,
+        crit_power = crit_power, star_chance = star_chance, star_power = star_power,
+        star_seconds = star_seconds, quench_mult = quench_mult, head_start = head_start,
+        echo = echo, ember_floor = ember_floor, mult = mult,
+    }
+}
+
+fn refresh(p: df.Player) { stats[p] = compute_stats(p); }
+
+// ---- numbers -------------------------------------------------------------------
+
+// Whole numbers below a million, then "1.234e57".
+fn fmt(x: Big) -> DfString {
+    let text: DfString = if x.e < 6 { "{df.floor(x.to_num())}" } else { x.display() };
+    text
+}
+
+// Rounded down, for values counted in whole units (temper, starmetal).
+fn big_floor(x: Big) -> Big {
+    let r = if x.e < 6 { df.big(df.floor(x.to_num())) } else { x };
+    r
+}
+
+// The square root of a non-negative Big.
+fn big_sqrt(x: Big) -> Big {
+    let r = if x.m == 0 {
+        x
+    } else {
+        // x = m * 10^k; make k even, then sqrt(m) * 10^(k / 2).
+        let mut m = x.m;
+        let mut k = x.e - 5;
+        if k % 2 != 0 {
+            m = m * 10;
+            k -= 1;
+        }
+        df.big_sci(df.root(m, 2), k / 2)
+    };
+    r
+}
+
+fn price(base: DfNum, growth: DfNum, lv: DfNum) -> Big { df.big(base) * df.big(growth).pow(lv) }
+
+// ---- striking -----------------------------------------------------------------------
+
+fn on_strike(e: df.RightClick) {
+    let p = e.player();
+    let s = stats[p];
+    strikes[p] += 1;
+
+    let mut heat_mult: DfNum = 5;
+    if white_hot[p] <= 0 {
+        heat[p] = df.min(heat[p] + s.heat_gain, 100);
+        if heat[p] >= 100 {
+            white_hot[p] = 100;
+            p.title("<#ffffff><b>WHITE-HOT", "<gold>x5 sparks - keep striking!");
+            p.play_sound(df.sound("block.fire.extinguish"));
+        } else {
+            heat_mult = 1 + heat[p] / 50;
+        }
+    }
+
+    let mut gain = s.mult * (s.base * heat_mult);
+    if df.random(0, 9999) < s.crit_chance * 100 {
+        gain = gain * s.crit_power;
+        p.play_sound(df.sound("block.anvil.land"));
+    } else {
+        p.play_sound(df.sound("block.anvil.use"));
+    }
+    if s.echo > 0 && df.random(0, 99) < s.echo {
+        gain = gain * 2;
+    }
+    earn(p, gain);
+
+    if star_ticks[p] <= 0 && df.random(0, 9999) < s.star_chance * 100 {
+        star_ticks[p] = s.star_seconds * 20;
+        p.title("<yellow>A star is falling!", "<white>Sneak to catch it");
+        p.play_sound(df.sound("entity.firework_rocket.launch"));
+    }
+}
+
+fn earn(p: df.Player, amount: Big) {
+    sparks[p] = sparks[p] + amount;
+    run_sparks[p] = run_sparks[p] + amount;
+}
+
+fn on_sneak(e: df.Sneak) {
+    let p = e.player();
+    if star_ticks[p] > 0 {
+        star_ticks[p] = 0;
+        stars_caught[p] += 1;
+        let s = stats[p];
+        // Worth 40 white-hot strikes.
+        let reward = s.mult * (s.base * 200 * s.star_power);
+        earn(p, reward);
+        p.title("<yellow>Caught!", "<gold>+{fmt(reward)} sparks");
+        p.play_sound(df.sound("entity.player.levelup"));
+    }
+}
+
+// Four times a second while the player is here: cooling, the falling star's
+// timer, and the display.
+fn forge_loop(p: df.Player) {
+    while p.is_on_plot() {
+        let s = stats[p];
+        if white_hot[p] > 0 {
+            white_hot[p] -= 6.25;
+            if white_hot[p] <= 0 {
+                heat[p] = s.ember_floor;
+                p.play_sound(df.sound("block.lava.extinguish"));
+            }
+        } else {
+            heat[p] = heat[p] - heat[p] * df.max(s.cooling, 0.05) / 4;
+        }
+        if star_ticks[p] > 0 {
+            star_ticks[p] -= 5;
+            if star_ticks[p] <= 0 {
+                p.send("<gray>The star burned out.");
+            }
+        }
+        let bar: DfStyled = if white_hot[p] > 0 { "<#ffffff><b>WHITE-HOT</b> x5" } else { "<gold>Heat <white>x{1 + df.floor(heat[p] * 2) / 100}" };
+        p.boss_bar(bar, if white_hot[p] > 0 { white_hot[p] } else { heat[p] }, 100, 1);
+        p.action_bar("<gold>{fmt(sparks[p])} <yellow>sparks");
+        df.wait(5);
+    }
+}
+
+// ---- buying ------------------------------------------------------------------------
+
+// Buys one level (or, with `many`, as many as the wallet allows) of the
+// upgrade in `slot` of `table` (a runtime index, Question 103). True if
+// anything was bought.
+inline fn buy_in(p: df.Player, comp table: List(Upgrade), slot: DfNum, many: bool, mut wallet: Big) -> bool {
+    let u = table[slot];
+    let mut bought: DfNum = 0;
+    let mut going = true;
+    while going && bought < 1000 {
+        let lv = level(p, u.id);
+        let cost = price(u.base, u.growth, lv);
+        if u.max > 0 && lv >= u.max {
+            going = false;
+        } else if wallet < cost {
+            if bought == 0 { p.send("<red>{u.name} costs {fmt(cost)}; you have {fmt(wallet)}."); }
+            going = false;
+        } else {
+            wallet = wallet - cost;
+            levels[p][u.id] = lv + 1;
+            bought += 1;
+            going = many;
+        }
+    }
+    if bought > 0 {
+        p.play_sound(df.sound("block.note_block.pling"));
+        refresh(p);
+    } else {
+        p.play_sound(df.sound("entity.villager.no"));
+    }
+    bought > 0
+}
+
+fn buy_forge(p: df.Player, slot: DfNum, many: bool) -> bool { buy_in(p, FORGE, slot, many, mut sparks[p]) }
+fn buy_temper(p: df.Player, slot: DfNum, many: bool) -> bool { buy_in(p, TEMPER, slot, many, mut temper[p]) }
+fn buy_rune(p: df.Player, slot: DfNum, many: bool) -> bool { buy_in(p, RUNES, slot, many, mut starmetal[p]) }
+
+// ---- resets ---------------------------------------------------------------------
+
+comp QUENCH_AT = 200000000;
+comp REFORGE_AT = 40;
+
+fn can_quench(p: df.Player) -> bool { run_sparks[p] >= df.big(@num(QUENCH_AT)) }
+fn can_reforge(p: df.Player) -> bool { run_temper[p] >= df.big(@num(REFORGE_AT)) }
+
+// sqrt(run sparks / QUENCH_AT), times the insight bonus.
+fn quench_gain(p: df.Player) -> Big {
+    big_floor(big_sqrt(run_sparks[p] / df.big(@num(QUENCH_AT))) * stats[p].quench_mult)
+}
+
+// One starmetal per REFORGE_AT temper earned since the last reforge.
+fn reforge_gain(p: df.Player) -> Big { big_floor(run_temper[p] / df.big(@num(REFORGE_AT))) }
+
+fn quench(p: df.Player) {
+    if can_quench(p) {
+        let gain = quench_gain(p);
+        temper[p] = temper[p] + gain;
+        run_temper[p] = run_temper[p] + gain;
+        quenches[p] += 1;
+        @for u in FORGE { _ = levels[p].remove(u.id); }
+        restart(p);
+        p.title("<aqua><b>QUENCHED", "<white>+{fmt(gain)} temper");
+        p.play_sound(df.sound("block.fire.extinguish"));
+    }
+}
+
+fn reforge(p: df.Player) {
+    if can_reforge(p) {
+        let gain = reforge_gain(p);
+        starmetal[p] = starmetal[p] + gain;
+        temper[p] = df.big(0);
+        run_temper[p] = df.big(0);
+        reforges[p] += 1;
+        @for u in FORGE + TEMPER { _ = levels[p].remove(u.id); }
+        restart(p);
+        p.title("<light_purple><b>REFORGED", "<white>+{fmt(gain)} starmetal");
+        p.play_sound(df.sound("block.end_portal.spawn"));
+    }
+}
+
+// After a reset: sparks from the head start only, and cold metal.
+fn restart(p: df.Player) {
+    refresh(p);
+    sparks[p] = df.big(stats[p].head_start);
+    run_sparks[p] = df.big(0);
+    heat[p] = 0;
+    white_hot[p] = 0;
+}
+
+fn temper_open(p: df.Player) -> bool { quenches[p] > 0 || reforges[p] > 0 }
+fn runes_open(p: df.Player) -> bool { reforges[p] > 0 }
+
+// ---- menus ------------------------------------------------------------------------
+//
+// Every button says what it does in a hidden item tag (DO): a click reads the
+// tag of the clicked item, so the layout can change freely and a button
+// without a tag (a locked one, a label) does nothing. Shop items also carry
+// the upgrade's id (UPGRADE).
+
+comp DO: DfString = "sf.do";
+comp UPGRADE: DfString = "sf.upgrade";
+
+// Main menu slots (3 rows).
+comp SLOT_STATUS: DfNum = 4;
+comp SLOT_FORGE: DfNum = 10;
+comp SLOT_TEMPER: DfNum = 12;
+comp SLOT_RUNES: DfNum = 14;
+comp SLOT_STATS: DfNum = 16;
+comp SLOT_QUENCH: DfNum = 20;
+comp SLOT_HELP: DfNum = 22;
+comp SLOT_REFORGE: DfNum = 24;
+// Shop menus (6 rows): upgrades fill rows 2-5, 7 per row, inside a border.
+comp SHOP_COLUMNS = 7;
+comp SHOP_MAX = 28;
+comp SLOT_BACK: DfNum = 49;
+// Confirmation menus (3 rows).
+comp SLOT_YES: DfNum = 11;
+comp SLOT_NO: DfNum = 15;
+
+// The menu slot of the upgrade at position `i` of a shop.
+fn shop_slot(i: DfNum) -> DfNum { 10 + df.floor(i / @num(SHOP_COLUMNS)) * 9 + i % @num(SHOP_COLUMNS) }
+
+fn open_main(p: df.Player) {
+    p.open_menu("<gold><b>Starforge", 3);
+    draw_main(p);
+}
+
+fn draw_main(p: df.Player) {
+    let s = stats[p];
+    p.set_menu_item(SLOT_STATUS, df.icon("glowstone_dust").named("<gold>{fmt(sparks[p])} sparks")
+        .line("<gray>Each strike: <white>{fmt(s.mult * s.base)}</white> before heat")
+        .line("<gray>Crit: <white>{s.crit_chance}%</white> for <white>x{s.crit_power}")
+        .line("<gray>Falling stars: <white>{s.star_chance}%</white> per strike").plain());
+    p.set_menu_item(SLOT_FORGE, df.icon("anvil").named("<gold><b>Forge")
+        .line("<gray>Upgrades bought with sparks.")
+        .line("<gray>Quenching resets them.").line("").line("<yellow>Click to open").tag(DO, "forge").plain());
+    let temper_icon = if temper_open(p) {
+        df.icon("blaze_powder").named("<aqua><b>Temper").line("<gray>You have <white>{fmt(temper[p])}</white> temper,")
+            .line("<gray>each +2% sparks while unspent.").line("<gray>Reforging resets these upgrades.").line("").line("<yellow>Click to open").tag(DO, "temper")
+    } else {
+        df.icon("gray_dye").named("<dark_gray>Temper").line("<gray>Quench once to open.")
+    };
+    p.set_menu_item(SLOT_TEMPER, temper_icon.plain());
+    let runes_icon = if runes_open(p) {
+        df.icon("amethyst_shard").named("<light_purple><b>Runes").line("<gray>You have <white>{fmt(starmetal[p])}</white> starmetal,")
+            .line("<gray>each +100% sparks.").line("<gray>Runes are never reset.").line("").line("<yellow>Click to open").tag(DO, "runes")
+    } else {
+        df.icon("gray_dye").named("<dark_gray>Runes").line("<gray>Reforge once to open.")
+    };
+    p.set_menu_item(SLOT_RUNES, runes_icon.plain());
+    draw_main_lower(p);
+}
+
+// The bottom half of the main menu: records, the resets, and help. (A
+// separate function to keep each code line short.)
+fn draw_main_lower(p: df.Player) {
+    p.set_menu_item(SLOT_STATS, df.icon("book").named("<white><b>Records")
+        .line("<gray>Strikes: <white>{strikes[p]}")
+        .line("<gray>Stars caught: <white>{stars_caught[p]}")
+        .line("<gray>Quenches: <white>{quenches[p]}")
+        .line("<gray>Reforges: <white>{reforges[p]}").plain());
+    let quench_icon = if can_quench(p) {
+        df.icon("water_bucket").named("<aqua><b>Quench").line("<gray>Gain <white>{fmt(quench_gain(p))} temper</white>.")
+            .line("<gray>Resets sparks and forge upgrades.").line("").line("<yellow>Click to quench").glowing().tag(DO, "quench")
+    } else {
+        df.icon("bucket").named("<aqua>Quench").line("<gray>Earn <white>{fmt(df.big(@num(QUENCH_AT)))}</white> sparks in one run")
+            .line("<gray>to quench them into temper.").line("<gray>This run: <white>{fmt(run_sparks[p])}")
+    };
+    p.set_menu_item(SLOT_QUENCH, quench_icon.plain());
+    let reforge_icon = if can_reforge(p) {
+        df.icon("nether_star").named("<light_purple><b>Reforge").line("<gray>Gain <white>{fmt(reforge_gain(p))} starmetal</white>.")
+            .line("<gray>Resets sparks, temper and both shops.").line("").line("<yellow>Click to reforge").glowing().tag(DO, "reforge")
+    } else {
+        df.icon("iron_nugget").named("<light_purple>Reforge").line("<gray>Earn <white>{REFORGE_AT}</white> temper since the last")
+            .line("<gray>reforge to forge it into starmetal.").line("<gray>So far: <white>{fmt(run_temper[p])}")
+    };
+    p.set_menu_item(SLOT_REFORGE, reforge_icon.plain());
+    p.set_menu_item(SLOT_HELP, df.icon("paper").named("<yellow>How to play")
+        .line("<gray>Right-click to strike the anvil.")
+        .line("<gray>Strike fast to build heat: up to x3.")
+        .line("<gray>Heat fades by half each second; strike")
+        .line("<gray>fast or upgrade heat to reach 100: white-hot (x5).")
+        .line("<gray>Sneak to catch a falling star.")
+        .line("<gray>In a shop: left-click buys one level,")
+        .line("<gray>right-click buys as many as you can.").plain());
+}
+
+// What an effect gives at a level, for the shop's lore.
+fn effect_text(effect: Effect, lv: DfNum) -> DfString {
+    let text: DfString = match effect {
+        .Strike(k) => "+{k * lv} sparks per strike",
+        .Bellows(k) => "+{k * lv} heat per strike",
+        .Insulation(k) => "heat fades {k * lv * 100}% less per second",
+        .CritChance(k) => "+{k * lv}% crit chance",
+        .CritPower(k) => "+{k * lv}x crit power",
+        .StarChance(k) => "+{k * lv}% star chance",
+        .StarPower(k) => "+{k * lv * 100}% from caught stars",
+        .Mult(k) => "+{k * lv * 100}% sparks",
+        .Double(k) => "x{fmt(df.big(k).pow(lv))} sparks",
+        .QuenchGain(k) => "+{k * lv * 100}% temper from quenching",
+        .HeadStart(k) => "start runs with {k * lv} sparks",
+        .Echo(k) => "{k * lv}% of strikes count twice",
+        .Embers(k) => "white-hot cools to {if lv > 0 { k } else { 0 }} heat",
+        .LongStar(k) => "stars stay {k * lv}s longer",
+    };
+    text
+}
+
+// One shop: its upgrades with their level and next price. Each shop keeps
+// only the table lookup; the item itself is drawn by `draw_upgrade`, shared
+// by all shops, so no single code line gets long.
+inline fn draw_shop(p: df.Player, comp table: List(Upgrade), wallet: Big, comp currency: str, comp color: str) {
+    @if table.len() > SHOP_MAX { @compile_error("a shop shows at most {SHOP_MAX} upgrades"); }
+    p.set_menu_item(SLOT_STATUS, df.icon("sunflower").named("<{color}>{fmt(wallet)} {currency}").plain());
+    // A runtime loop: one copy of the body for the whole table (Question 103).
+    for i in 0..df.num(table.len()) {
+        let u = table[i];
+        let lv = level(p, u.id);
+        draw_upgrade(p, shop_slot(i), u.icon, u.id, u.name, u.desc, lv, u.max, price(u.base, u.growth, lv),
+            effect_text(u.effect, lv), effect_text(u.effect, lv + 1), wallet, currency);
+    }
+    p.set_menu_item(SLOT_BACK, df.icon("arrow").named("<white>Back").tag(DO, "main").plain());
+}
+
+// One upgrade's item: name and level, a line of description, what it gives
+// now and at the next level, and the cost.
+fn draw_upgrade(p: df.Player, slot: DfNum, icon: DfItem, id: DfString, name: DfString, desc: DfString, lv: DfNum, max: DfNum,
+    cost: Big, now: DfString, next: DfString, wallet: Big, currency: DfString) {
+    let maxed = max > 0 && lv >= max;
+    let affordable = !maxed && wallet >= cost;
+    let level_text: DfString = if max > 0 { "lv {lv}/{max}" } else { "lv {lv}" };
+    // Whole literals per colour: styled text is not spliced into styled text.
+    let title: DfStyled = if maxed {
+        "<green>{name} <gray>{level_text}"
+    } else if affordable {
+        "<yellow>{name} <gray>{level_text}"
+    } else {
+        "<red>{name} <gray>{level_text}"
+    };
+    let now_line: DfStyled = if lv > 0 { "<gray>Now: <white>{now}" } else { "<gray>Now: <dark_gray>nothing yet" };
+    let next_line: DfStyled = if maxed { "<gray>Next: <dark_gray>highest level reached" } else { "<gray>Next level: <aqua>{next}" };
+    let cost_line: DfStyled = if maxed {
+        "<green>Fully upgraded"
+    } else if affordable {
+        "<gray>Cost: <green>{fmt(cost)} {currency}"
+    } else {
+        "<gray>Cost: <red>{fmt(cost)} {currency} <dark_gray>(you have {fmt(wallet)})"
+    };
+    let hint: DfStyled = if maxed { "" } else if affordable { "<yellow>Left-click: buy 1 <dark_gray>| <yellow>Right-click: buy max" } else { "<dark_gray>Earn more {currency} to buy this" };
+    let shown = df.Icon { item = icon }.named(title)
+        .line("<dark_gray><i>{desc}").line("").line(now_line).line(next_line).line("").line(cost_line).line(hint)
+        .tag(DO, "buy").tag(UPGRADE, id).plain();
+    let counted = if lv > 0 { shown.count(df.clamp(lv, 1, 99)) } else { shown };
+    p.set_menu_item(slot, if affordable { counted.glowing() } else { counted });
+}
+
+fn draw_forge(p: df.Player) { draw_shop(p, FORGE, sparks[p], "sparks", "gold"); }
+fn draw_temper(p: df.Player) { draw_shop(p, TEMPER, temper[p], "temper", "aqua"); }
+fn draw_runes(p: df.Player) { draw_shop(p, RUNES, starmetal[p], "starmetal", "light_purple"); }
+
+fn open_forge(p: df.Player) {
+    p.open_menu("<gold><b>Forge", 6);
+    draw_forge(p);
+}
+fn open_temper(p: df.Player) {
+    p.open_menu("<aqua><b>Temper", 6);
+    draw_temper(p);
+}
+fn open_runes(p: df.Player) {
+    p.open_menu("<light_purple><b>Runes", 6);
+    draw_runes(p);
+}
+
+// "Are you sure?" before a reset; `yes` is the action of the Yes button.
+fn open_confirm(p: df.Player, yes: DfString, title: DfStyled, info: DfStyled) {
+    p.open_menu(title, 3);
+    p.set_menu_item(SLOT_YES, df.icon("lime_concrete").named("<green><b>Yes").line(info).tag(DO, yes).plain());
+    p.set_menu_item(13, df.icon("paper").named(info).plain());
+    p.set_menu_item(SLOT_NO, df.icon("red_concrete").named("<red><b>No, go back").tag(DO, "main").plain());
+}
+
+// Buys the upgrade with this id from whichever shop has it, then redraws
+// that shop.
+fn buy_by_id(p: df.Player, id: DfString, many: bool) {
+    let f = slot_of(FORGE, id);
+    let t = slot_of(TEMPER, id);
+    let r = slot_of(RUNES, id);
+    if f >= 0 {
+        if buy_forge(p, f, many) { draw_forge(p); }
+    } else if t >= 0 && temper_open(p) {
+        if buy_temper(p, t, many) { draw_temper(p); }
+    } else if r >= 0 && runes_open(p) {
+        if buy_rune(p, r, many) { draw_runes(p); }
+    }
+}
+
+// The position of the upgrade with this id in `table`, or -1.
+inline fn slot_of(comp table: List(Upgrade), id: DfString) -> DfNum {
+    let mut slot: DfNum = -1;
+    @for i in 0..table.len() {
+        if id == table[i].id { slot = df.num(i); }
+    }
+    slot
+}
+
+fn on_menu_click(e: df.ClickMenuSlot) {
+    let p = e.player();
+    let item = e.clicked_item();
+    match df.item_tag(item, DO) {
+        .Some(action) => {
+            if action == "buy" {
+                match df.item_tag(item, UPGRADE) {
+                    .Some(id) => { buy_by_id(p, id, e.is_right_click()); }
+                    .None => {}
+                }
+            } else if action == "main" {
+                open_main(p);
+            } else if action == "forge" {
+                open_forge(p);
+            } else if action == "temper" {
+                open_temper(p);
+            } else if action == "runes" {
+                open_runes(p);
+            } else if action == "quench" {
+                open_confirm(p, "quench!", "<aqua><b>Quench?", "<gray>+{fmt(quench_gain(p))} temper; sparks and forge upgrades reset");
+            } else if action == "reforge" {
+                open_confirm(p, "reforge!", "<light_purple><b>Reforge?", "<gray>+{fmt(reforge_gain(p))} starmetal; sparks, temper and both shops reset");
+            } else if action == "quench!" {
+                quench(p);
+                p.close_menu();
+            } else if action == "reforge!" {
+                reforge(p);
+                p.close_menu();
+            }
+        }
+        // A label or a locked button.
+        .None => {}
+    }
+}
+
+// ---- events ------------------------------------------------------------------------
+
+fn on_join(e: df.Join) {
+    let p = e.player();
+    migrate(p);
+    heat[p] = 0;
+    white_hot[p] = 0;
+    star_ticks[p] = 0;
+    refresh(p);
+    p.send("<gold><b>Starforge</b> <yellow>Right-click to strike the anvil; keep striking to build heat. Press <white>F</white> for the menu.");
+    df.spawn(forge_loop, p);
+}
+
+// F opens the menu.
+fn on_menu_key(e: df.SwapHands) {
+    e.cancel();
+    open_main(e.player());
+}
+
+comp build = comp fn(ctx: BuildContext) {
+    match ctx {
+        .DiamondFire(plot) => {
+            plot.handle(on_join);
+            plot.handle(on_strike);
+            plot.handle(on_sneak);
+            plot.handle(on_menu_key);
+            plot.handle(on_menu_click);
+        }
+        .Native(_) => @compile_error("DiamondFire only"),
+    }
+}

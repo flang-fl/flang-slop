@@ -133,7 +133,11 @@ class Sim:
             return f.get(n)
         if k == 'g_val' and d['type'] == 'Microseconds Since Startup':
             return self.steps * 100  # a stand-in clock: 0.1 µs per block run
-        if k == 'txt':
+        if k == 'item':
+            m = re.search(r'id:"(?:minecraft:)?([^"]+)"', d['item'])
+            c = re.search(r'count:(\d+)', d['item'])
+            return {'id': m.group(1), 'count': int(c.group(1)) if c else 1}
+        if k in ('txt', 'comp'):
             return re.sub(r'%var\(([^)]*)\)', lambda m: self.show(fr.get(m.group(1))), d['name'])
         raise ValueError(f'item {k}')
 
@@ -202,12 +206,21 @@ class Sim:
                     raise StopRepeat
                 if b['action'] == 'Return':
                     raise Return
-                raise ValueError(b['action'])
+                self.other(fr, b)
             elif kind == 'call_func':
                 self.invoke(fr, b['data'], self.items(b))
             else:
-                raise ValueError(kind)
+                self.other(fr, b)
             i += 1
+
+    def random(self, lo, hi):
+        """RandomNumber (whole numbers, in thousandths); subclasses may pick."""
+        assert lo == hi, 'only fixed "random" numbers are simulated'
+        return lo
+
+    def other(self, fr, b):
+        """Blocks the simulator does not model; subclasses may handle them."""
+        raise ValueError(b['block'])
 
     def repeat(self, fr, b, kids):
         a = b['action'].strip()
@@ -251,6 +264,16 @@ class Sim:
             return any(r in a for r in rest)
         if op == 'DictHasKey':
             return rest[0] in a
+        if op == 'VarIsType':
+            want = next(x['data']['option'] for x in it if x['id'] == 'bl_tag' and x['data']['tag'] == 'Variable Type')
+            kind = {int: 'Number', str: 'String', list: 'List'}.get(type(a), 'Dictionary' if isinstance(a, dict) and 'id' not in a else 'Item')
+            return kind == want
+        if op == 'StartsWith':
+            return any(a.startswith(r) for r in rest)
+        if op == 'EndsWith':
+            return any(a.endswith(r) for r in rest)
+        if op == 'Contains':
+            return any(r in a for r in rest)
         r = rest[0]
         return {'<': a < r, '<=': a <= r, '>': a > r, '>=': a >= r}[op]
 
@@ -342,8 +365,13 @@ class Sim:
         elif a == '%':
             r = 0 if vals[1] == 0 else jrem(vals[0], vals[1])
         elif a == 'RandomNumber':
-            assert vals[0] == vals[1], 'only fixed "random" numbers are simulated'
-            r = vals[0]
+            r = self.random(vals[0], vals[1])
+        elif a == 'Root':
+            import math
+            r = wrap(int(math.pow(vals[0] / 1000, 1000 / vals[1]) * 1000))
+        elif a == 'SplitString':
+            sep = vals[1] if len(vals) > 1 else ' '
+            r = vals[0].split(sep)
         elif a == 'Exponent':
             import math
             r = wrap(int(math.pow(vals[0] / 1000, vals[1] / 1000) * 1000))
@@ -355,6 +383,8 @@ class Sim:
             r = max(vals)
         elif a == 'MinNumber':
             r = min(vals)
+        elif a == 'ClampNumber':
+            r = min(max(vals[0], vals[1]), vals[2])
         elif a == 'AbsoluteValue':
             r = wrap(abs(vals[0]))
         elif a == 'RoundNumber':
@@ -390,6 +420,28 @@ class Sim:
                 r = wrap((x & M64) >> (y & 63))
             else:
                 raise ValueError(op)
+        # Items are dicts: id, name, lore (a list of lines), count, glowing.
+        elif a == 'SetItemName':
+            r = dict(copy(vals[0]), name=vals[1])
+        elif a == 'AddItemLore':
+            r = copy(vals[0])
+            r['lore'] = r.get('lore', []) + list(vals[1:])
+        elif a == 'SetItemAmount':
+            r = dict(copy(vals[0]), count=vals[1] // 1000)
+        elif a == 'SetItemGlowing':
+            r = dict(copy(vals[0]), glowing=tags.get('Glowing', 'Enable') == 'Enable')
+        elif a == 'SetItemTag':
+            r = copy(vals[0])
+            r['tags'] = dict(r.get('tags', {}), **{vals[1]: vals[2]})
+        elif a == 'GetItemTag':
+            r = (vals[0] or {}).get('tags', {}).get(vals[1], 0)
+        elif a == 'HiddenComponents':
+            # Which tooltip components are hidden; the name always shows.
+            mode, named = tags.get('Hiding Mode', 'Hide all'), set(v.split(':')[-1] for v in vals[1:])
+            r = copy(vals[0])
+            r['shown_lore'] = {'Hide all': False, 'Show all': True, 'Hide all except': 'lore' in named,
+                               'Show all except': 'lore' not in named, 'Hide': 'lore' not in named,
+                               'Show': True}[mode]
         else:
             raise ValueError(a)
         F.set(N, r)

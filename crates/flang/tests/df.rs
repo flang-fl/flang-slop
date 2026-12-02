@@ -674,3 +674,79 @@ fn stored_values_are_places() {
     let e = handler("inline fn f(x: DfNum) -> mut DfNum { x + 1 }\nfn h(e: df.Join) { _ = f(1); }").unwrap_err();
     assert!(e.contains("must end with a place"), "{e}");
 }
+
+#[test]
+fn compile_time_tables() {
+    let lines = handler(
+        "comp Upgrade = struct { name: DfString, price: DfNum, growth: DfNum };
+        comp UPGRADES: List(Upgrade) = [
+            Upgrade { name = \"Tank\", price = 50, growth = 1.15 },
+            Upgrade { name = \"Fins\", price = 120, growth = 1.25 },
+        ];
+        fn h(e: df.Join) {
+            let p = e.player();
+            @for u in UPGRADES { p.send(\"{u.name}: {u.price}\"); }
+            let slot = df.random(0, 1);
+            p.send(\"{UPGRADES[slot].price}\");
+        }",
+    )
+    .unwrap();
+    let text: String = lines.iter().map(pretty).collect();
+    // Question 102: one copy of the body per element, with constants.
+    assert!(text.contains("\"Tank: 50\"") && text.contains("\"Fins: 120\""), "{text}");
+    // Question 103: a runtime index reads a list of the field it uses, and
+    // only that field.
+    assert!(text.contains("CreateList\" ($~") && text.contains(", 50, 120)"), "{text}");
+    assert!(!text.contains("1.15"), "{text}");
+
+    let e = handler("comp XS = [1, 2];\nfn h(e: df.Join) { for x in XS {} }").unwrap_err();
+    assert!(e.contains("write `@for`"), "{e}");
+    let e = handler("comp XS = [1, 2];\nfn h(e: df.Join) { comp Y = XS[2]; }").unwrap_err();
+    assert!(e.contains("outside this list of 2"), "{e}");
+    let e = handler("comp XS = [1, 2];\nfn h(e: df.Join) { let i = df.random(0, 1); _ = XS[i]; }").unwrap_err();
+    assert!(e.contains("needs DiamondFire types in its elements"), "{e}");
+    let e = handler("fn h(e: df.Join) { let x = df.random(0, 1); comp XS = [x]; }").unwrap_err();
+    assert!(e.contains("known during compilation"), "{e}");
+}
+
+#[test]
+fn menus_and_icons() {
+    let lines = handler(
+        "fn h(e: df.Join) {
+            let p = e.player();
+            p.open_menu(\"<gold>Shop\", 6);
+            let n = df.random(1, 5);
+            p.set_menu_item(4, df.icon(\"anvil\").named(\"<gold>Forge\").line(\"<gray>level {n}\").count(n).glowing().plain());
+            p.close_menu();
+        }",
+    )
+    .unwrap();
+    let text: String = lines.iter().map(pretty).collect();
+    for want in ["ShowInv", "ExpandInv", "SetInvName", "SetItemName", "AddItemLore", "SetItemAmount", "SetItemGlowing", "HiddenComponents", "\"minecraft:lore\")", "Hide all except", "\"SetMenuItem\" (5, ", "CloseInv"] {
+        assert!(text.contains(want), "{want}\n{text}");
+    }
+    // Item tags: the dump's argument groups allow (VARIABLE, ITEM?, TEXT)
+    // followed by a NUMBER or TEXT value.
+    let lines = handler(
+        "fn h(e: df.ClickMenuSlot) {
+            let tagged = df.icon(\"stone\").tag(\"do\", \"buy\");
+            match e.clicked_tag(\"do\") {
+                .Some(a) => { e.player().send(\"{a}\"); }
+                .None => {}
+            }
+            match df.item_tag(tagged.item, \"do\") {
+                .Some(a) => { e.player().send(\"{a}\"); }
+                .None => {}
+            }
+        }",
+    )
+    .unwrap();
+    let text: String = lines.iter().map(pretty).collect();
+    for want in ["\"SetItemTag\" ($~", "\"do\", \"buy\")", "Event Clicked Slot Item", "GetItemTag", "VarIsType"] {
+        assert!(text.contains(want), "{want}\n{text}");
+    }
+    let e = handler("fn h(e: df.Join) { e.player().open_menu(\"x\", 4); }").unwrap_err();
+    assert!(e.contains("3 or 6 rows"), "{e}");
+    let e = handler("fn h(e: df.Join) { _ = e.slot(); }").unwrap_err();
+    assert!(e.contains("only the ClickMenuSlot event has a clicked slot"), "{e}");
+}

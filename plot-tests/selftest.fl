@@ -417,6 +417,25 @@ fn add_names(mut names: DfList(DfString), name: DfString) {
     names.push(name);
 }
 
+// Compile-time tables (Questions 086, 101-103).
+comp Perk = union { Oxygen: DfNum, Speed: DfNum };
+comp Item = struct { name: DfString, price: DfNum, perk: Perk };
+comp ITEMS: List(Item) = [
+    Item { name = "Tank", price = 50, perk = .Oxygen(20) },
+    Item { name = "Fins", price = 120, perk = .Speed(2) },
+    Item { name = "Suit", price = 400, perk = .Oxygen(50) },
+];
+fn perk_value(slot: DfNum) -> DfNum { match ITEMS[slot].perk { .Oxygen(n) => n, .Speed(n) => n * 100 } }
+fn auto_tables() {
+    let mut total: DfNum = 0;
+    @for it in ITEMS { total += it.price; }
+    check_num("@for over a table", total, 570);
+    check_num("table length", @num(ITEMS.len()), 3);
+    check_num("table at a runtime index", ITEMS[rt(2)].price, 400);
+    check_text("table text at a runtime index", ITEMS[rt(1)].name, "Fins");
+    check_num("table union at a runtime index", perk_value(rt(1)) + perk_value(rt(2)), 250);
+}
+
 fn auto_players(p: df.Player) {
     let mut seen: DfNum = 0;
     let mut found_me: DfNum = 0;
@@ -463,6 +482,7 @@ fn run_auto(p: df.Player) {
     auto_dicts();
     auto_storage(p);
     auto_stored_places(p);
+    auto_tables();
     auto_unions(p);
     auto_players(p);
     auto_processes();

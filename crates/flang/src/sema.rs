@@ -22,6 +22,7 @@ use crate::types::*;
 
 mod collections;
 mod places;
+mod tables;
 mod traits;
 
 pub const DF_STDLIB: &str = include_str!("../std/df.fl");
@@ -166,6 +167,7 @@ pub struct Compiler {
     lang_dict: Option<Rc<FuncVal>>,
     pub lists: Vec<Ty>,
     pub dicts: Vec<(Ty, Ty)>,
+    pub clists: Vec<Ty>,
     files: HashMap<PathBuf, Ty>,
     prelude: Env,
     type_memo: HashMap<String, Val>,
@@ -274,6 +276,7 @@ impl Compiler {
             lang_dict: None,
             lists: Vec::new(),
             dicts: Vec::new(),
+            clists: Vec::new(),
             files: HashMap::new(),
             prelude: prelude.clone(),
             type_memo: HashMap::new(),
@@ -325,6 +328,7 @@ impl Compiler {
         }
         prelude.define("DfList", Binding::Val(Val::Builtin("DfList", Box::new(Val::Unit))));
         prelude.define("DfDict", Binding::Val(Val::Builtin("DfDict", Box::new(Val::Unit))));
+        prelude.define("List", Binding::Val(Val::Builtin("List", Box::new(Val::Unit))));
         c
     }
 
@@ -420,6 +424,7 @@ impl Compiler {
                 format!("DfDict({}, {})", self.ty_name(k), self.ty_name(v))
             }
             Ty::DfAny => "DfAny".into(),
+            Ty::List(i) => format!("List({})", self.ty_name(self.clists[i as usize])),
             Ty::Struct(i) => self.structs[i as usize].name.clone(),
             Ty::Union(i) => self.unions[i as usize].name.clone(),
             Ty::DfTarget => "DfTarget".into(),
@@ -445,7 +450,7 @@ impl Compiler {
             Val::Str(_) => Ty::Str,
             Val::Type(_) | Val::Trait(_) => Ty::Type,
             Val::Func(_) | Val::Builtin(..) => Ty::Fn,
-            Val::Struct(t, _) | Val::Union(t, _, _) | Val::Rt(t, _) | Val::RtUnion(t, _) => *t,
+            Val::Struct(t, _) | Val::Union(t, _, _) | Val::Rt(t, _) | Val::RtUnion(t, _) | Val::List(t, _) => *t,
             Val::DfTarget => Ty::DfTarget,
             Val::NativeTarget => Ty::NativeTarget,
         }
@@ -473,6 +478,7 @@ impl Compiler {
             Val::Builtin(n, r) => format!("builtin {n} {}", self.key(r)),
             Val::Trait(t) => format!("trait#{t}"),
             Val::RtUnion(t, leaves) => format!("rtunion{t:?}[{}]", leaves.iter().map(|l| self.key(l)).collect::<Vec<_>>().join(",")),
+            Val::List(t, items) => format!("list{t:?}[{}]", items.iter().map(|l| self.key(l)).collect::<Vec<_>>().join(",")),
         }
     }
 
@@ -504,6 +510,7 @@ impl Compiler {
             Val::Rt(t, Opd::Item { item, .. }) => format!("<{} {}>", self.ty_name(*t), item.display()),
             Val::Rt(_, Opd::Cond(_)) => "<runtime bool>".into(),
             Val::Func(f) => format!("fn {}", f.name()),
+            Val::List(_, items) => format!("[{}]", items.iter().map(|v| self.display(v)).collect::<Vec<_>>().join(", ")),
             other => self.key(other),
         }
     }
@@ -1144,7 +1151,9 @@ impl Compiler {
                 self.if_expr(cond, then, otherwise.as_deref(), *comp, env, cx, want, span)
             }
             ExprKind::While { cond, body } => self.while_expr(cond, body, env, cx, span),
-            ExprKind::For { var, iter, body } => self.for_expr(var, iter, body, env, cx, span),
+            ExprKind::For { var, iter, body, comp: true } => self.unrolled_for(var, iter, body, env, cx, span),
+            ExprKind::For { var, iter, body, comp: false } => self.for_expr(var, iter, body, env, cx, span),
+            ExprKind::ListLit(items) => self.list_lit(items, env, cx, want, span),
             ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms, env, cx, want, span),
             ExprKind::Block(b) => self.block(b, env, cx, want),
             ExprKind::Break(value) => {
@@ -1692,6 +1701,11 @@ impl Compiler {
                     _ => err(span, format!("cannot apply `{}` to `str`", op.symbol())),
                 };
             }
+            (Val::List(t, a), Val::List(u, b)) if op == BinOp::Add && t == u => {
+                let mut items = (**a).clone();
+                items.extend(b.iter().cloned());
+                return Ok(Val::List(*t, Rc::new(items)));
+            }
             (Val::Bool(a), Val::Bool(b)) if matches!(op, BinOp::Eq | BinOp::Ne) => {
                 return Ok(Val::Bool((a == b) == (op == BinOp::Eq)));
             }
@@ -1961,25 +1975,9 @@ impl Compiler {
 
     fn for_expr(&mut self, var: &Ident, iter: &ForIter, body: &Block, env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
         if cx.comp {
-            let ForIter::Range(a, b) = iter else {
-                return err(span, "compile-time `for` supports integer ranges only");
-            };
-            let (Val::Int(start), Val::Int(end)) = (self.expr(a, env, cx, None)?, self.expr(b, env, cx, None)?) else {
-                return err(span, "compile-time ranges need integer bounds");
-            };
-            let mut i = start;
-            while i < end {
-                let benv = env.child();
-                benv.define_at(&var.name, Binding::Val(Val::Int(i.clone())), var.span);
-                match self.block(body, &benv, cx, None) {
-                    Ok(_) | Err(Ctrl::Continue) => {}
-                    Err(Ctrl::Break(_)) => break,
-                    Err(e) => return Err(e),
-                }
-                i += 1;
-            }
-            return Ok(Val::Unit);
+            return self.unrolled_for(var, iter, body, env, cx, span);
         }
+
         let name = cx.fresh(&var.name);
         let var_item = DfItem::line(name);
         let benv = env.child();
@@ -2008,6 +2006,12 @@ impl Compiler {
             }
             ForIter::Expr(e) => {
                 let list = self.expr(e, env, cx, None)?;
+                if let Ty::List(_) = self.ty_of(&list) {
+                    return Err(Ctrl::Err(
+                        Diag::error(e.span, "this is a compile-time list; write `@for` to generate the body once per element")
+                            .note("Question 102: a loop over compile-time data is unrolled with `@for`"),
+                    ));
+                }
                 let Ty::DfList(i) = self.ty_of(&list) else {
                     let t = self.ty_of(&list);
                     return err(e.span, format!("cannot iterate over `{}` at runtime; use a range or a DfList", self.ty_name(t)));
@@ -2381,6 +2385,9 @@ impl Compiler {
                 Some(v) => (v, true),
                 None => (self.expr(base, env, cx, None)?, false),
             };
+            if let Val::List(..) = recv {
+                return self.clist_method(base, recv, name, args, env, span);
+            }
             if !matches!(recv, Val::Type(_)) && Self::is_collection(self.ty_of(&recv)) {
                 return self.call_collection_method(recv, base.span, place, name, args, env, cx, span);
             }
@@ -3036,6 +3043,13 @@ impl Compiler {
                 let elem = self.eval_type(&args[0], env)?;
                 Ok(Val::Type(self.list_ty(elem)))
             }
+            "List" => {
+                if args.len() != 1 {
+                    return err(span, "`List` takes one element type");
+                }
+                let elem = self.eval_type(&args[0], env)?;
+                Ok(Val::Type(self.clist_ty(elem)))
+            }
             "DfDict" => {
                 if args.len() != 2 {
                     return err(span, "`DfDict` takes a key type and a value type");
@@ -3560,6 +3574,7 @@ fn contains_return(b: &Block) -> bool {
             // `?` returns early, but the function's final value still applies.
             ExprKind::Try(x) | ExprKind::MutArg(x) => expr(x),
             ExprKind::Index(x, i) => expr(x) || expr(i),
+            ExprKind::ListLit(items) => items.iter().any(expr),
             ExprKind::Call(f, args) => expr(f) || args.iter().any(expr),
             ExprKind::StructLit(p, fields) => expr(p) || fields.iter().any(|(_, v)| expr(v)),
             ExprKind::Variant(_, p) => p.as_deref().is_some_and(expr),

@@ -1,0 +1,188 @@
+// A small clicker game: whole-number coins of any size (clicker_num.fl) and an
+// upgrade table written once as compile-time data (Questions 086, 101-103).
+//
+// Build and place:  cargo run -p flang -- build plot-tests/clicker.fl --place
+//
+//     right-click     earn coins
+//     @shop           list the upgrades with their level and price
+//     @buy <id>       buy one level of an upgrade, e.g. `@buy drill`
+//
+// Adding an upgrade means adding a row to UPGRADES: the shop, the buy command,
+// the income and the saved levels all follow from the table.
+
+comp df = @import("df");
+comp cn = @import("clicker_num.fl");
+comp ClickerNum = cn.ClickerNum;
+
+// ---- the upgrade table ---------------------------------------------------------
+
+comp Effect = union {
+    // Coins added per click, per level.
+    PerClick: DfNum,
+    // Coins added every second, per level.
+    PerSecond: DfNum,
+};
+
+comp Upgrade = struct {
+    id: DfString,
+    name: DfString,
+    base_price: DfNum,
+    // The price grows by this percentage per level: 115 is +15%.
+    growth: DfNum,
+    effect: Effect,
+};
+
+comp UPGRADES: List(Upgrade) = [
+    Upgrade { id = "glove", name = "Better Glove", base_price = 15, growth = 115, effect = .PerClick(1) },
+    Upgrade { id = "miner", name = "Miner", base_price = 100, growth = 115, effect = .PerSecond(1) },
+    Upgrade { id = "drill", name = "Drill", base_price = 1100, growth = 115, effect = .PerSecond(8) },
+    Upgrade { id = "hammer", name = "Golden Hammer", base_price = 5000, growth = 125, effect = .PerClick(25) },
+    Upgrade { id = "mine", name = "Mine", base_price = 12000, growth = 115, effect = .PerSecond(47) },
+    Upgrade { id = "factory", name = "Factory", base_price = 130000, growth = 115, effect = .PerSecond(260) },
+    Upgrade { id = "portal", name = "Portal", base_price = 20000000, growth = 120, effect = .PerSecond(10000) },
+];
+comp N = UPGRADES.len();
+
+// ---- saved state -----------------------------------------------------------------
+
+comp coins = df.PerPlayer(ClickerNum) { name = "clicker.coins", saved = true };
+// One level per upgrade, in table order.
+comp levels = df.PerPlayer(DfList(DfNum)) { name = "clicker.levels", saved = true };
+comp started = df.PerPlayer(DfNum) { name = "clicker.started", saved = true };
+
+// ---- prices and income --------------------------------------------------------
+
+// base * (growth / 100)^level, rounded down. Dividing by 100^level in steps of
+// 100^4 is exact: floor(floor(x / a) / b) == floor(x / (a * b)).
+fn price(base: DfNum, growth: DfNum, level: DfNum) -> ClickerNum {
+    let mut r = cn.clicker(base).mul(cn.clicker(growth).pow(level));
+    let mut k = level;
+    while k >= 4 {
+        r = r.div_num(100000000);
+        k -= 4;
+    }
+    r.div_num(df.pow(100, k))
+}
+
+// The price of the next level of the upgrade in `slot` (a runtime index into
+// the table: one small list per field that is read, Question 103).
+fn price_of(p: df.Player, slot: DfNum) -> ClickerNum {
+    let u = UPGRADES[slot];
+    price(u.base_price, u.growth, levels[p][slot])
+}
+
+// Income from the upgrades with the given kind of effect. `@for` generates one
+// step per upgrade, with that upgrade's numbers as constants (Question 102).
+fn per_click(p: df.Player) -> DfNum {
+    let mut total: DfNum = 1;
+    @for i in 0..N {
+        match UPGRADES[i].effect {
+            .PerClick(n) => { total += levels[p][df.num(i)] * n; }
+            .PerSecond(_) => {}
+        }
+    }
+    total
+}
+
+fn per_second(p: df.Player) -> DfNum {
+    let mut total: DfNum = 0;
+    @for i in 0..N {
+        match UPGRADES[i].effect {
+            .PerSecond(n) => { total += levels[p][df.num(i)] * n; }
+            .PerClick(_) => {}
+        }
+    }
+    total
+}
+
+// ---- events ---------------------------------------------------------------------
+
+fn on_join(e: df.Join) {
+    let p = e.player();
+    if started[p] == 0 {
+        coins[p] = cn.clicker(0);
+        levels[p] = df.list(DfNum);
+        started[p] = 1;
+    }
+    // Upgrades added since the player's last visit start at level 0.
+    while levels[p].len() < df.num(N) {
+        levels[p].push(0);
+    }
+    p.send("<yellow>Right-click to earn coins. Type <white>@shop</white> to see the upgrades.");
+    df.spawn(income, p);
+}
+
+// Once a second while the player is on the plot: passive income, and the
+// balance in the action bar.
+fn income(p: df.Player) {
+    while p.is_on_plot() {
+        let gain = per_second(p);
+        if gain > 0 {
+            coins[p] = coins[p].add(cn.clicker(gain));
+        }
+        p.action_bar("<gold>{coins[p].display()} coins <gray>(+{gain}/s)");
+        df.wait(20);
+    }
+}
+
+fn on_click(e: df.RightClick) {
+    let p = e.player();
+    coins[p] = coins[p].add(cn.clicker(per_click(p)));
+}
+
+fn on_chat(e: df.Chat) {
+    let msg = e.message();
+    if !df.starts_with(msg, "@") {
+        return;
+    }
+    e.cancel();
+    let p = e.player();
+    if msg == "@shop" {
+        show_shop(p);
+        return;
+    }
+    // One test per upgrade; each calls `buy` with its constant slot.
+    @for i in 0..N {
+        if msg == "@buy {UPGRADES[i].id}" {
+            buy(p, df.num(i));
+            return;
+        }
+    }
+    p.send("<red>Unknown command. Try <white>@shop</white> or <white>@buy {UPGRADES[0].id}</white>.");
+    return;
+}
+
+// A runtime loop over the table: one copy of the body, however many upgrades.
+fn show_shop(p: df.Player) {
+    p.send("<gold><b>Shop</b> <gray>(you have {coins[p].display()} coins)");
+    @for slot in 0..N {
+        let u = UPGRADES[slot];
+        let what = match u.effect {
+            .PerClick(n) => "+{n} per click",
+            .PerSecond(n) => "+{n}/s",
+        };
+        p.send("<white>@buy {u.id}</white> <yellow>{u.name}</yellow> lv {levels[p][df.num(slot)]} <gray>{what}</gray> <gold>{price_of(p, df.num(slot)).display()}");
+    }
+}
+
+fn buy(p: df.Player, slot: DfNum) {
+    let cost = price_of(p, slot);
+    if coins[p].lt(cost) {
+        p.send("<red>{UPGRADES[slot].name} costs {cost.display()} coins.");
+    } else {
+        coins[p] = coins[p].sub(cost);
+        levels[p][slot] += 1;
+        p.send("<green>{UPGRADES[slot].name} is now level {levels[p][slot]}.");
+    }
+}
+
+comp build = comp fn(ctx: BuildContext) {
+    match ctx {
+        .DiamondFire(plot) => {
+            plot.handle(on_join);
+            plot.handle(on_click);
+            plot.handle(on_chat);
+        }
+        .Native(_) => @compile_error("DiamondFire only"),
+    }
+}
