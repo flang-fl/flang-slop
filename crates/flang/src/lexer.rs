@@ -45,6 +45,8 @@ pub enum Tok {
     Trait,
     #[token("impl")]
     Impl,
+    #[token("?")]
+    Question,
     #[token("true")]
     True,
     #[token("false")]

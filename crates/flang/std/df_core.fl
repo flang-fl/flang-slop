@@ -301,41 +301,121 @@ inline fn contains(text: DfString, part: DfString) -> bool {
 
 inline fn debug(message: DfStyled) { @dfir control "PrintDebug" args(message) tags(..default); }
 
-// ---- operator traits (Questions 084, 088, 090) ----------------------------
+// ---- operator traits (Questions 084, 088-097) ------------------------------
 //
-// `@lang` tells the compiler which trait an operator uses (std only).
-// A type gets an operator by implementing its trait: `impl Add { ... }` in
-// its own definition, or `impl Add for Type { ... }` elsewhere. `Rhs` is the
-// right operand's type and `Out` the result's. The names, and representing an
-// ordering as a DfNum, are provisional (Question 088 leaves them open).
+// `@lang` tells the compiler which trait an operator uses (std only,
+// Question 096). A type gets an operator by implementing its trait:
+// `impl Add { ... }` in its own definition, or `impl Add for Type { ... }` in
+// the trait's or the type's file (Question 095). `Rhs` is the right operand's
+// type; `Out`, the result's, is an associated type (Question 093). The syntax
+// of trait parameters, associated types and required traits is provisional.
 
-// -1 less, 0 equal, 1 greater, 2 unordered (a comparison with NaN).
-comp Ordering = DfNum;
+// The result of a total comparison (Question 092). On DiamondFire, one number.
+comp Ordering = union { Less, Equal, Greater };
+// A value that may be absent (Question 097).
+comp Option = @lang("Option", comp fn(T: type) -> type { union { None, Some: T } });
+// ---- lists and dictionaries (Questions 085, 098, 099) -----------------------
+//
+// `DfList(T)` and `DfDict(DfString, V)` are DiamondFire's own lists and
+// dictionaries, copied on assignment. Indices start at 0 (DiamondFire's at 1;
+// the methods add 1). A struct element is stored as a dictionary from field
+// name to value, or, with a single runtime field, as that value. `xs[i]` and
+// `d[k]` call `index`: one block, and unspecified when the element is missing;
+// `get` checks and returns an `Option`. Methods that change the collection
+// take `mut self`, so they need a `let mut` variable (or field, or `mut`
+// parameter).
 
-comp Add = @lang("Add", trait(Rhs: type = Self, Out: type = Self) { fn add(self: Self, other: Rhs) -> Out; });
-comp Sub = @lang("Sub", trait(Rhs: type = Self, Out: type = Self) { fn sub(self: Self, other: Rhs) -> Out; });
-comp Mul = @lang("Mul", trait(Rhs: type = Self, Out: type = Self) { fn mul(self: Self, other: Rhs) -> Out; });
-comp Div = @lang("Div", trait(Rhs: type = Self, Out: type = Self) { fn div(self: Self, other: Rhs) -> Out; });
-comp Rem = @lang("Rem", trait(Rhs: type = Self, Out: type = Self) { fn rem(self: Self, other: Rhs) -> Out; });
+// An empty list or dictionary: `df.list(DfNum)`, `df.dict(DfString, Upgrade)`.
+inline fn list(comp T: type) -> DfList(T) { @dfir set_var "CreateList" args(@out(DfList(T))) }
+inline fn dict(comp K: type, comp V: type) -> DfDict(K, V) { @dfir set_var "CreateDict" args(@out(DfDict(K, V))) }
+
+comp ListMethods = @lang("DfList", comp fn(T: type) -> type { struct {
+    inline fn len(self: DfList(T)) -> DfNum { @dfir set_var "ListLength" args(@out(DfNum), self) }
+    inline fn is_empty(self: DfList(T)) -> bool { self.len() == 0 }
+    // `xs[i]`: unchecked.
+    inline fn index(self: DfList(T), i: DfNum) -> T {
+        @unelem(T, @dfir set_var "GetListValue" args(@out(@elem_ty(T)), self, i + 1))
+    }
+    inline fn get(self: DfList(T), i: DfNum) -> Option(T) {
+        if i >= 0 && i < self.len() { .Some(self[i]) } else { .None }
+    }
+    // `xs[i] = x`: unchecked.
+    inline fn set(mut self: DfList(T), i: DfNum, x: T) { @dfir set_var "SetListValue" args(self, i + 1, @elem(T, x)) }
+    inline fn push(mut self: DfList(T), x: T) { @dfir set_var "AppendValue" args(self, @elem(T, x)) }
+    // Insert before element `i` (`i == len` appends).
+    inline fn insert(mut self: DfList(T), i: DfNum, x: T) { @dfir set_var "InsertListValue" args(self, i + 1, @elem(T, x)) }
+    // Remove element `i` and return it: unchecked.
+    inline fn remove(mut self: DfList(T), i: DfNum) -> T {
+        @unelem(T, @dfir set_var "PopListValue" args(@out(@elem_ty(T)), self, i + 1))
+    }
+    // Remove the last element, if there is one.
+    inline fn pop(mut self: DfList(T)) -> Option(T) {
+        if self.len() > 0 { .Some(@unelem(T, @dfir set_var "PopListValue" args(@out(@elem_ty(T)), self))) } else { .None }
+    }
+    inline fn contains(self: DfList(T), x: T) -> bool { @dfir if_var "ListContains" args(self, @elem(T, x)) tags(..default) }
+    // The index of the first element equal to `x`.
+    inline fn index_of(self: DfList(T), x: T) -> Option(DfNum) {
+        let n: DfNum = @dfir set_var "GetValueIndex" args(@out(DfNum), self, @elem(T, x)) tags(..default);
+        if n == 0 { .None } else { .Some(n - 1) }
+    }
+    inline fn clear(mut self: DfList(T)) { @dfir set_var "CreateList" args(self) }
+} });
+
+comp DictMethods = @lang("DfDict", comp fn(K: type, V: type) -> type { struct {
+    inline fn len(self: DfDict(K, V)) -> DfNum { @dfir set_var "GetDictSize" args(@out(DfNum), self) }
+    inline fn contains_key(self: DfDict(K, V), k: K) -> bool { @dfir if_var "DictHasKey" args(self, k) }
+    // `d[k]`: unchecked.
+    inline fn index(self: DfDict(K, V), k: K) -> V {
+        @unelem(V, @dfir set_var "GetDictValue" args(@out(@elem_ty(V)), self, k))
+    }
+    inline fn get(self: DfDict(K, V), k: K) -> Option(V) {
+        if self.contains_key(k) { .Some(self[k]) } else { .None }
+    }
+    // `d[k] = v`: adds or replaces.
+    inline fn set(mut self: DfDict(K, V), k: K, v: V) { @dfir set_var "SetDictValue" args(self, k, @elem(V, v)) }
+    inline fn remove(mut self: DfDict(K, V), k: K) { @dfir set_var "RemoveDictEntry" args(self, k) }
+    inline fn keys(self: DfDict(K, V)) -> DfList(K) { @dfir set_var "GetDictKeys" args(@out(DfList(K)), self) }
+    inline fn values(self: DfDict(K, V)) -> DfList(V) { @dfir set_var "GetDictValues" args(@out(DfList(V)), self) }
+    inline fn clear(mut self: DfDict(K, V)) { @dfir set_var "ClearDict" args(self) }
+} });
+
+// The Ordering of a -1 / 0 / 1 comparison number.
+inline fn ordering(c: DfNum) -> Ordering { if c < 0 { .Less } else if c == 0 { .Equal } else { .Greater } }
+
+comp Add = @lang("Add", trait(Rhs: type = Self) { comp Out: type = Self; fn add(self: Self, other: Rhs) -> Out; });
+comp Sub = @lang("Sub", trait(Rhs: type = Self) { comp Out: type = Self; fn sub(self: Self, other: Rhs) -> Out; });
+comp Mul = @lang("Mul", trait(Rhs: type = Self) { comp Out: type = Self; fn mul(self: Self, other: Rhs) -> Out; });
+comp Div = @lang("Div", trait(Rhs: type = Self) { comp Out: type = Self; fn div(self: Self, other: Rhs) -> Out; });
+comp Rem = @lang("Rem", trait(Rhs: type = Self) { comp Out: type = Self; fn rem(self: Self, other: Rhs) -> Out; });
 comp Neg = @lang("Neg", trait { fn neg(self: Self) -> Self; });
 
-// `==` and `!=`.
-comp PartialEq = @lang("PartialEq", trait(Rhs: type = Self) {
+// `==` and `!=` (Question 091).
+comp Equality = @lang("Equality", trait(Rhs: type = Self) {
     fn eq(self: Self, other: Rhs) -> bool;
     inline fn ne(self: Self, other: Rhs) -> bool { !eq(self, other) }
 });
-// `eq` is a total equivalence (every value equals itself; not so for NaN).
-comp Eq = trait {};
-// `<`, `<=`, `>`, `>=`: from `partial_cmp`, each overridable.
-comp PartialOrd = @lang("PartialOrd", trait(Rhs: type = Self) {
-    fn partial_cmp(self: Self, other: Rhs) -> Ordering;
-    inline fn lt(self: Self, other: Rhs) -> bool { partial_cmp(self, other) == -1 }
-    inline fn le(self: Self, other: Rhs) -> bool { let c = partial_cmp(self, other); c == -1 || c == 0 }
-    inline fn gt(self: Self, other: Rhs) -> bool { partial_cmp(self, other) == 1 }
-    inline fn ge(self: Self, other: Rhs) -> bool { let c = partial_cmp(self, other); c == 0 || c == 1 }
+// `eq` is a total equivalence: every value equals itself (not so for NaN).
+comp TotalEquality = trait {};
+// `<`, `<=`, `>`, `>=`: from `compare`, which is `.None` when the values are
+// unordered (a NaN); each operator may be overridden with a faster test.
+comp Order = @lang("Order", trait(Rhs: type = Self) {
+    fn compare(self: Self, other: Rhs) -> Option(Ordering);
+    inline fn lt(self: Self, other: Rhs) -> bool {
+        match compare(self, other) { .Some(o) => match o { .Less => true, _ => false }, .None => false }
+    }
+    inline fn le(self: Self, other: Rhs) -> bool {
+        match compare(self, other) { .Some(o) => match o { .Greater => false, _ => true }, .None => false }
+    }
+    inline fn gt(self: Self, other: Rhs) -> bool {
+        match compare(self, other) { .Some(o) => match o { .Greater => true, _ => false }, .None => false }
+    }
+    inline fn ge(self: Self, other: Rhs) -> bool {
+        match compare(self, other) { .Some(o) => match o { .Less => false, _ => true }, .None => false }
+    }
 });
-// A total order: never unordered (sorting, ordered keys).
-comp Ord = trait { fn cmp(self: Self, other: Self) -> Ordering; };
+// A total order: never unordered (sorting, ordered keys). Requires total
+// equality and the partial order (Question 094).
+comp TotalOrder = trait: TotalEquality + Order { fn total_compare(self: Self, other: Self) -> Ordering; };
 
 // ---- big numbers (Question 083) ---------------------------------------------
 //
@@ -381,19 +461,23 @@ comp Big = struct {
     impl Div(DfNum) { inline fn div(self: Self, other: DfNum) -> Self { self / big(other) } }
 
     // Values are normalized, so equal values have equal parts.
-    impl PartialEq { inline fn eq(self: Self, other: Self) -> bool { self.m == other.m && self.e == other.e } }
-    impl Eq {}
-    impl PartialOrd {
-        inline fn partial_cmp(self: Self, other: Self) -> Ordering { big_cmp(self, other) }
-        // Never unordered, so one comparison block instead of two.
+    impl Equality { inline fn eq(self: Self, other: Self) -> bool { self.m == other.m && self.e == other.e } }
+    impl TotalEquality {}
+    impl Order {
+        inline fn compare(self: Self, other: Self) -> Option(Ordering) { .Some(ordering(big_cmp(self, other))) }
+        // Never unordered, so each operator is one comparison block.
+        inline fn lt(self: Self, other: Self) -> bool { big_cmp(self, other) < 0 }
         inline fn le(self: Self, other: Self) -> bool { big_cmp(self, other) <= 0 }
+        inline fn gt(self: Self, other: Self) -> bool { big_cmp(self, other) > 0 }
         inline fn ge(self: Self, other: Self) -> bool { big_cmp(self, other) >= 0 }
     }
-    impl Ord { inline fn cmp(self: Self, other: Self) -> Ordering { big_cmp(self, other) } }
-    impl PartialEq(DfNum) { inline fn eq(self: Self, other: DfNum) -> bool { self == big(other) } }
-    impl PartialOrd(DfNum) {
-        inline fn partial_cmp(self: Self, other: DfNum) -> Ordering { big_cmp(self, big(other)) }
+    impl TotalOrder { inline fn total_compare(self: Self, other: Self) -> Ordering { ordering(big_cmp(self, other)) } }
+    impl Equality(DfNum) { inline fn eq(self: Self, other: DfNum) -> bool { self == big(other) } }
+    impl Order(DfNum) {
+        inline fn compare(self: Self, other: DfNum) -> Option(Ordering) { .Some(ordering(big_cmp(self, big(other)))) }
+        inline fn lt(self: Self, other: DfNum) -> bool { big_cmp(self, big(other)) < 0 }
         inline fn le(self: Self, other: DfNum) -> bool { big_cmp(self, big(other)) <= 0 }
+        inline fn gt(self: Self, other: DfNum) -> bool { big_cmp(self, big(other)) > 0 }
         inline fn ge(self: Self, other: DfNum) -> bool { big_cmp(self, big(other)) >= 0 }
     }
 
@@ -428,10 +512,10 @@ comp Big = struct {
 };
 
 // With a DfNum on the left: `2 * coins` (Question 090).
-impl Add(Big, Big) for DfNum { inline fn add(self: DfNum, other: Big) -> Big { big(self) + other } }
-impl Sub(Big, Big) for DfNum { inline fn sub(self: DfNum, other: Big) -> Big { big(self) - other } }
-impl Mul(Big, Big) for DfNum { inline fn mul(self: DfNum, other: Big) -> Big { big(self) * other } }
-impl Div(Big, Big) for DfNum { inline fn div(self: DfNum, other: Big) -> Big { big(self) / other } }
+impl Add(Big) for DfNum { comp Out = Big; inline fn add(self: DfNum, other: Big) -> Big { big(self) + other } }
+impl Sub(Big) for DfNum { comp Out = Big; inline fn sub(self: DfNum, other: Big) -> Big { big(self) - other } }
+impl Mul(Big) for DfNum { comp Out = Big; inline fn mul(self: DfNum, other: Big) -> Big { big(self) * other } }
+impl Div(Big) for DfNum { comp Out = Big; inline fn div(self: DfNum, other: Big) -> Big { big(self) / other } }
 
 // `e` of zero: far below any real exponent, so adding zero keeps the other side.
 comp BIG_ZERO_E: DfNum = -1000000000;
@@ -552,7 +636,9 @@ fn big_cmp(a: Big, b: Big) -> DfNum {
 //     comp best = df.Saved(DfNum) { name = "best" };
 //     comp coins = df.PerPlayer(DfNum) { name = "coins", saved = true };
 //
-// `add` and `sub` are single DiamondFire actions.
+// `add` and `sub` are single DiamondFire actions. A per-player value is also
+// a place (Question 100): `coins[p] += 5`, `profiles[p].gear.push(item)`
+// change the stored variable itself, without copying it out and back.
 
 comp Game = comp fn(comp T: type) -> type {
     struct {
@@ -588,6 +674,10 @@ comp PerPlayer = comp fn(comp T: type) -> type {
         name: str,
         saved: bool,
         inline fn scope(comp self: Self) -> str { if self.saved { "save" } else { "game" } }
+        // `handle[player]`: the player's stored value, as a place.
+        inline fn index(comp self: Self, player: Player) -> mut T {
+            @var(T, "{player.uuid}/{self.name}", self.scope())
+        }
         inline fn get(comp self: Self, player: Player) -> T {
             @var(T, "{player.uuid}/{self.name}", self.scope())
         }

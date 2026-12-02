@@ -110,8 +110,18 @@ comp F64 = struct {
     impl Neg { inline fn neg(self: Self) -> Self { F64 { bits = raw_xor(self.bits, RAW_MIN) } } }
     // IEEE comparisons: false whenever a NaN is involved; -0 equals +0.
     // Only the partial traits: NaN is not equal to itself (Question 088).
-    impl PartialEq { inline fn eq(self: Self, other: Self) -> bool { f64_cmp(self.bits, other.bits) == 0 } }
-    impl PartialOrd { inline fn partial_cmp(self: Self, other: Self) -> Ordering { f64_cmp(self.bits, other.bits) } }
+    impl Equality { inline fn eq(self: Self, other: Self) -> bool { f64_cmp(self.bits, other.bits) == 0 } }
+    impl Order {
+        inline fn compare(self: Self, other: Self) -> Option(Ordering) {
+            let c = f64_cmp(self.bits, other.bits);
+            if c == -1 { .Some(.Less) } else if c == 0 { .Some(.Equal) } else if c == 1 { .Some(.Greater) } else { .None }
+        }
+        // One comparison each, from the -1 / 0 / 1 / 2 (NaN) result.
+        inline fn lt(self: Self, other: Self) -> bool { f64_cmp(self.bits, other.bits) == -1 }
+        inline fn le(self: Self, other: Self) -> bool { float_le(f64_cmp(self.bits, other.bits)) }
+        inline fn gt(self: Self, other: Self) -> bool { f64_cmp(self.bits, other.bits) == 1 }
+        inline fn ge(self: Self, other: Self) -> bool { float_le(0 - f64_cmp(self.bits, other.bits)) }
+    }
 
     inline fn abs(self: Self) -> Self { F64 { bits = raw_and(self.bits, RAW_MAX) } }
     // To a whole-number power, by repeated squaring (not correctly rounded).
@@ -576,8 +586,18 @@ comp F32 = struct {
     impl Neg { inline fn neg(self: Self) -> Self { F32 { bits = raw_xor(self.bits, F32_SIGN) } } }
     // IEEE comparisons: false whenever a NaN is involved; -0 equals +0.
     // Only the partial traits: NaN is not equal to itself (Question 088).
-    impl PartialEq { inline fn eq(self: Self, other: Self) -> bool { f32_cmp(self.bits, other.bits) == 0 } }
-    impl PartialOrd { inline fn partial_cmp(self: Self, other: Self) -> Ordering { f32_cmp(self.bits, other.bits) } }
+    impl Equality { inline fn eq(self: Self, other: Self) -> bool { f32_cmp(self.bits, other.bits) == 0 } }
+    impl Order {
+        inline fn compare(self: Self, other: Self) -> Option(Ordering) {
+            let c = f32_cmp(self.bits, other.bits);
+            if c == -1 { .Some(.Less) } else if c == 0 { .Some(.Equal) } else if c == 1 { .Some(.Greater) } else { .None }
+        }
+        // One comparison each, from the -1 / 0 / 1 / 2 (NaN) result.
+        inline fn lt(self: Self, other: Self) -> bool { f32_cmp(self.bits, other.bits) == -1 }
+        inline fn le(self: Self, other: Self) -> bool { float_le(f32_cmp(self.bits, other.bits)) }
+        inline fn gt(self: Self, other: Self) -> bool { f32_cmp(self.bits, other.bits) == 1 }
+        inline fn ge(self: Self, other: Self) -> bool { float_le(0 - f32_cmp(self.bits, other.bits)) }
+    }
 
     inline fn abs(self: Self) -> Self { F32 { bits = raw_and(self.bits, F32_MAG) } }
     inline fn pow(self: Self, n: DfNum) -> Self { F32 { bits = f32_powi(self.bits, n) } }

@@ -30,6 +30,11 @@ pub enum Ty {
     DfItem,
     /// Index into `Compiler::lists` (element type).
     DfList(u32),
+    /// Index into `Compiler::dicts` (key and value types).
+    DfDict(u32),
+    /// Any DiamondFire value: the parts of a struct stored in a collection
+    /// (Question 085). Not nameable in source.
+    DfAny,
     Struct(u32),
     Union(u32),
     /// Compiler object passed in `BuildContext.DiamondFire`.
@@ -50,6 +55,8 @@ impl Ty {
             Ty::DfSound => "snd",
             Ty::DfItem => "item",
             Ty::DfList(_) => "list",
+            Ty::DfDict(_) => "dict",
+            Ty::DfAny => "any",
             _ => return None,
         })
     }
@@ -66,6 +73,8 @@ pub struct StructInfo {
     /// Scope that declarations are evaluated in (contains `Self`).
     pub env: Option<Env>,
     pub is_file: bool,
+    /// The file that declares the type (the orphan rule, Question 095).
+    pub file: Option<crate::source::FileId>,
 }
 
 pub struct TraitInfo {
@@ -86,6 +95,12 @@ pub struct ImplInfo {
     pub args: Vec<Ty>,
     /// Every trait member: the given witness, or the trait's default.
     pub members: IndexMap<String, Rc<FuncVal>>,
+    /// Associated types (Question 093).
+    pub assoc: IndexMap<String, Ty>,
+    /// Required traits with their arguments, checked once every `impl` seen
+    /// so far is resolved (Question 094).
+    pub supers: Vec<(u32, Vec<Ty>)>,
+    pub supers_checked: bool,
     pub span: Span,
 }
 
@@ -100,6 +115,10 @@ pub struct PendingImpl {
 pub struct UnionInfo {
     pub name: String,
     pub named: bool,
+    /// Made by the std's `Option` (Question 097): `?` applies to it.
+    pub option: bool,
+    /// The file that declares the type (the orphan rule, Question 095).
+    pub file: Option<crate::source::FileId>,
     pub variants: Vec<(String, Option<Ty>)>,
 }
 
@@ -186,6 +205,9 @@ pub enum Val {
     Rt(Ty, Opd),
     DfTarget,
     NativeTarget,
+    /// A union value whose active alternative is known only at runtime: its
+    /// leaves (see `Compiler::leaf_types`).
+    RtUnion(Ty, Rc<Vec<Val>>),
     /// A trait (index into `Compiler::traits`).
     Trait(u32),
     /// A compiler-implemented method bound to its receiver.
@@ -200,6 +222,7 @@ impl Val {
         match self {
             Val::Rt(..) => true,
             Val::Struct(_, fields) => fields.iter().any(Val::is_runtime),
+            Val::RtUnion(..) => true,
             Val::Union(_, _, Some(p)) => p.is_runtime(),
             _ => false,
         }

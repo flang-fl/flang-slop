@@ -179,7 +179,7 @@ class FlangLexer : LexerBase() {
             c == ',' -> type = FlangTokens.COMMA
             c == ';' -> type = FlangTokens.SEMICOLON
             c == '.' && at(i) != '.' -> type = FlangTokens.DOT
-            c in ".:=<>!+-*/%&|_" -> {
+            c in ".:=<>!+-*/%&|_?" -> {
                 val two = if (i < end) "$c${at(i)}" else ""
                 if (two in TWO_CHAR) i++
                 type = FlangTokens.OPERATOR

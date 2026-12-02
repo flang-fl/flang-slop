@@ -32,7 +32,7 @@ The standard library is written in flang: [`crates/flang/std/df_core.fl`](crates
 
 ### Traits and operators
 
-A type gets operators by implementing the standard library's operator traits (questions 084, 088–090). Their names and the syntax below are provisional:
+A type gets operators by implementing the standard library's operator traits (questions 084, 088–097). The syntax below is provisional:
 
 ```flang
 comp V2 = struct {
@@ -41,14 +41,54 @@ comp V2 = struct {
     impl df.Add { fn add(self: Self, o: Self) -> Self { V2 { x = self.x + o.x, y = self.y + o.y } } }
     // The right operand's type is a trait argument: `v * 2`.
     impl df.Mul(DfNum) { inline fn mul(self: Self, k: DfNum) -> Self { V2 { x = self.x * k, y = self.y * k } } }
-    // `==` and `!=` (`ne` has a default); `<`, `<=`, `>`, `>=` come from `df.PartialOrd.partial_cmp`.
-    impl df.PartialEq { inline fn eq(self: Self, o: Self) -> bool { self.x == o.x && self.y == o.y } }
+    // `==` and `!=` (`ne` has a default).
+    impl df.Equality { inline fn eq(self: Self, o: Self) -> bool { self.x == o.x && self.y == o.y } }
 };
-// For a type defined elsewhere, or a left operand of another type (`2 * v`):
-impl df.Mul(V2, V2) for DfNum { inline fn mul(self: DfNum, v: V2) -> V2 { v * self } }
+// A left operand of another type (`2 * v`). `Out`, the result type, is an
+// associated type; it defaults to `Self`.
+impl df.Mul(V2) for DfNum { comp Out = V2; inline fn mul(self: DfNum, v: V2) -> V2 { v * self } }
 ```
 
-Traits are declared as values: `comp Scale = trait(Rhs: type = Self) { fn scale(self: Self, by: Rhs) -> Self; };`. A member written with a body is a default that an `impl` may replace. Every member without a default needs a witness in the `impl` block. Trait members can be called as methods (`v.add(w)`) when the name is unambiguous; otherwise name the trait: `v.(df.Mul(DfNum)).mul(2)`. `a += b` is `a = a + b`. `df.Big`, `df.F64` and `df.F32` implement the arithmetic and comparison traits; `df.Big` also takes a `DfNum` on either side (`coins * 2`, `2 * coins`, `coins >= 1000`).
+- **Comparisons:** `df.Order` requires `compare(self, other) -> df.Option(df.Ordering)` (`.None` when unordered, as for NaN) and provides `<`, `<=`, `>`, `>=` as defaults that an `impl` may override with faster tests. `df.TotalOrder` (`total_compare -> df.Ordering`) requires `df.TotalEquality` and `df.Order`.
+- **Declaring traits:** traits are values: `comp Scale = trait(Rhs: type = Self): OtherTrait { comp Out: type = Self; fn scale(self: Self, by: Rhs) -> Out; };`. A member written with a body is a default that an `impl` may replace; every member without one needs a witness in the `impl` block.
+- **Where impls live:** `impl Trait for Type` must be in the file of the trait, of the type, or of a type among the trait's arguments.
+- **Calling trait members:** they can be called as methods (`v.add(w)`) when the name is unambiguous; otherwise name the trait: `v.(df.Mul(DfNum)).mul(2)`.
+- **Compound assignment:** `a += b` is `a = a + b`.
+- **Std types:** `df.Big`, `df.F64` and `df.F32` implement the arithmetic and comparison traits (the floats only the partial ones). `df.Big` also takes a `DfNum` on either side (`coins * 2`, `2 * coins`, `coins >= 1000`).
+- **Optional values:** `df.Option(T)` is `union { None, Some: T }`. Inside a function that returns an `Option`, `x?` gives the `Some` payload of `x`, or returns `.None` at once (Question 097).
+- **Runtime unions:** union values can be decided at runtime and matched with `match`. A union whose alternatives carry nothing (or only such unions, like `df.Option(df.Ordering)`) is one DiamondFire number; others are a tag plus payload variables.
+
+### Lists, dictionaries and `mut` parameters
+
+DiamondFire's lists and dictionaries are typed collections, `DfList(T)` and `DfDict(DfString, V)` (questions 085, 098, 099). They are values: assigning one copies it. Indices start at 0; the compiler adds DiamondFire's 1.
+
+```flang
+comp Upgrade = struct { name: DfString, cost: DfNum };
+
+// `mut`: the function changes the caller's variable (a DiamondFire variable parameter).
+fn add_gear(mut gear: DfList(DfString), item: DfString) { gear.push(item); }
+
+fn h(e: df.Join) {
+    let mut gear = df.list(DfString);
+    add_gear(mut gear, "sword");        // the call site marks `mut`
+    gear.push("shield");                // methods that change the list take `mut self`
+    let first = gear[0];                // unchecked: one block, unspecified if missing
+    let maybe = gear.get(5);            // checked: `df.Option(DfString)`
+
+    let mut levels = df.dict(DfString, DfNum);
+    levels["speed"] += 1;
+    let mut ups = df.list(Upgrade);     // a struct element is stored as a dictionary
+    ups.push(Upgrade { name = "speed", cost = 10 });
+    for u in ups { e.player().send("{u.name}: {u.cost}"); }
+}
+```
+
+- **List methods:** `len`, `is_empty`, `get`, `push`, `insert`, `remove`, `pop`, `contains`, `index_of`, `clear`, plus `xs[i]` and `xs[i] = v`.
+- **Dictionary methods:** `len`, `contains_key`, `get`, `remove`, `keys`, `values`, `clear`, plus `d[k]` and `d[k] = v`. Keys are `DfString`: DiamondFire keys dictionaries by text.
+- **`mut` rules:** a `mut` argument must be a `let mut` variable, one of its fields, or a `mut` parameter. Nothing else in the same call may refer to it.
+- **Storage:** a struct with one runtime field (like `df.Player`) is stored as that field's value. Other structs are stored as dictionaries keyed by field name.
+- **Stored values (Question 100):** a per-player handle's value is a place. `profiles[p].gear.push(x)`, `coins[p] += 5` and `add_gear(mut profiles[p].gear, x)` change the stored variable directly, without copying it out and back. `handle.get(p)` is still a copy. Functions can return places too: `inline fn f(...) -> mut T` ending with a `mut` parameter, a storage variable or another such call.
+- **Where the methods live:** they are flang code in the standard library (`std/df_core.fl`), found through `@lang("DfList", ...)` and `@lang("DfDict", ...)`.
 
 ## Repository layout
 

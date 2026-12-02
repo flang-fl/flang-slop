@@ -337,7 +337,13 @@ pub fn optimize(line: &mut Line) {
         elide_default_selection(line);
     }
     merge_reselects(&mut line.ops);
+    propagate_copies(line);
+    shift_index_ranges(line);
+    while let Some((t, v)) = find_common(&line.ops, &line.ops) {
+        rename(&mut line.ops, &t, &v);
+    }
     remove_dead_temps(line);
+    retarget_results(line);
     // A function ends by itself; a trailing `Return` is redundant.
     if line.kind == LineKind::Function
         && let Some(Op::Action(a)) = line.ops.last()
@@ -501,8 +507,387 @@ fn retarget(op: &mut Op) {
     }
 }
 
-/// Remove `set_var = $t, value` assignments to compiler temporaries that are
-/// never read.
+/// Replace a temporary that is a copy of a line variable (`$t = $v`) by the
+/// variable itself, when `$v` cannot change before the temporary's last use.
+/// Saves the copy, which for a list or dictionary copies every element.
+fn propagate_copies(line: &mut Line) {
+    while let Some((t, v)) = find_copy(&line.ops, &line.ops) {
+        rename(&mut line.ops, &t, &v);
+    }
+}
+
+fn find_copy(ops: &[Op], root: &[Op]) -> Option<(String, Item)> {
+    for (i, op) in ops.iter().enumerate() {
+        match op {
+            Op::Action(a) => {
+                if a.block != "set_var" || a.action != "=" || a.args.len() != 2 {
+                    continue;
+                }
+                let (Item::Var { name: t, scope: Scope::Line }, v @ Item::Var { name: src, scope }) = (&a.args[0], &a.args[1]) else {
+                    continue;
+                };
+                if !is_temp(t) || t == src || count_writes(root, t) != 1 {
+                    continue;
+                }
+                let rest = &ops[i + 1..];
+                if count_mentions(root, t) != 1 + count_mentions(rest, t) {
+                    continue;
+                }
+                let last = rest.iter().rposition(|o| count_mentions(std::slice::from_ref(o), t) > 0).map_or(0, |j| j + 1);
+                // `%var(name)` in text has no scope, so only a line variable
+                // may replace a temporary there.
+                if *scope != Scope::Line && count_exact(root, t) != count_mentions(root, t) {
+                    continue;
+                }
+                let changed = if *scope == Scope::Line {
+                    rest[..last].iter().any(|o| may_write(o, src))
+                } else {
+                    // A stored variable's name may be computed (`%var(~1)/coins`),
+                    // so any write to a stored variable, or a call, may change it;
+                    // so may a change to a line variable in its name.
+                    rest[..last].iter().any(|o| writes_stored_or_calls(o) || name_vars(src).iter().any(|n| may_write(o, n)))
+                };
+                if changed {
+                    continue;
+                }
+                return Some((t.clone(), v.clone()));
+            }
+            Op::If { then, otherwise, .. } => {
+                if let Some(found) = find_copy(then, root).or_else(|| otherwise.as_deref().and_then(|o| find_copy(o, root))) {
+                    return Some(found);
+                }
+            }
+            Op::Repeat { body, .. } => {
+                if let Some(found) = find_copy(body, root) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Actions whose result depends only on their arguments, so two with the
+/// same arguments give the same value.
+fn is_pure(a: &Action) -> bool {
+    a.block == "set_var" && matches!(a.action.as_str(), "+" | "-" | "x" | "/" | "%" | "ListLength" | "GetListValue" | "GetDictValue" | "GetDictSize")
+}
+
+/// Common subexpressions: a temporary computed exactly as an earlier one in
+/// the same block, with no argument changed in between, reads the earlier
+/// one (`$k + 1` for both `xs[k]` and `xs[k] = v`).
+fn find_common(ops: &[Op], root: &[Op]) -> Option<(String, Item)> {
+    for (j, op) in ops.iter().enumerate() {
+        match op {
+            Op::Action(b) => {
+                if !is_pure(b) {
+                    continue;
+                }
+                let Some(Item::Var { name: t, scope: Scope::Line }) = b.args.first() else { continue };
+                if !is_temp(t) || count_writes(root, t) != 1 || count_mentions(root, t) != count_mentions(&ops[j..], t) {
+                    continue;
+                }
+                let vars: Vec<&str> = b.args[1..].iter().filter_map(|i| match i {
+                    Item::Var { name, scope: Scope::Line } => Some(name.as_str()),
+                    _ => None,
+                }).collect();
+                if b.args[1..].iter().any(|i| matches!(i, Item::Var { scope, .. } if *scope != Scope::Line) || matches!(i, Item::GVal { .. })) {
+                    continue;
+                }
+                // Scan back while the arguments stay unchanged.
+                for i in (0..j).rev() {
+                    if let Op::Action(a) = &ops[i]
+                        && a.block == b.block
+                        && a.action == b.action
+                        && a.tags == b.tags
+                        && a.args[1..] == b.args[1..]
+                        && let Some(e @ Item::Var { name: s, scope: Scope::Line }) = a.args.first()
+                        && is_temp(s)
+                        && count_writes(root, s) == 1
+                    {
+                        return Some((t.clone(), e.clone()));
+                    }
+                    if vars.iter().any(|v| may_write(&ops[i], v)) {
+                        break;
+                    }
+                }
+            }
+            Op::If { then, otherwise, .. } => {
+                if let Some(found) = find_common(then, root).or_else(|| otherwise.as_deref().and_then(|o| find_common(o, root))) {
+                    return Some(found);
+                }
+            }
+            Op::Repeat { body, .. } => {
+                if let Some(found) = find_common(body, root) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `repeat Range ($i, a, b)` whose body uses `$i` only as `$i + 1` (an
+/// index into a list, Question 085) runs over `a + 1 ..= b + 1` instead.
+/// `b` is usually `n - 1` (flang ranges exclude the end), which then goes.
+fn shift_index_ranges(line: &mut Line) {
+    let snapshot = line.ops.clone();
+    shift_in(&mut line.ops, &snapshot);
+}
+
+fn shift_in(ops: &mut Vec<Op>, root: &[Op]) {
+    let mut k = 0;
+    while k < ops.len() {
+        let mut drop_prev = false;
+        if let Op::Repeat { head, body } = &ops[k]
+            && head.block == "repeat"
+            && head.action.trim() == "Range"
+            && head.args.len() == 3
+            && let Item::Var { name: i, scope: Scope::Line } = &head.args[0]
+            && count_mentions(root, i) == 1 + count_mentions(body, i)
+            && !body.iter().any(|o| may_write(o, i))
+        {
+            let mut adds = Vec::new();
+            collect_plus_one(body, i, &mut adds);
+            let only_adds = !adds.is_empty() && count_mentions(body, i) == adds.len();
+            let adds_ok = adds.iter().all(|t| is_temp(t) && count_writes(root, t) == 1);
+            let start = match &head.args[1] {
+                Item::Num(n) => n.parse::<i64>().ok().map(|n| Item::Num((n + 1).to_string())),
+                _ => None,
+            };
+            // The end: a constant, or `$e` from `set_var - ($e, x, 1)` just before.
+            let end = match &head.args[2] {
+                Item::Num(n) => n.parse::<i64>().ok().map(|n| (Item::Num((n + 1).to_string()), false)),
+                Item::Var { name: e, scope: Scope::Line } if k > 0 && is_temp(e) && count_mentions(root, e) == 2 => match &ops[k - 1] {
+                    Op::Action(a) if a.block == "set_var" && a.action == "-" && a.args.len() == 3
+                        && matches!(&a.args[0], Item::Var { name, .. } if name == e)
+                        && a.args[2] == Item::Num("1".into()) => Some((a.args[1].clone(), true)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if only_adds && adds_ok
+                && let (Some(start), Some((end, from_sub))) = (start, end)
+            {
+                let ivar = head.args[0].clone();
+                let Op::Repeat { head, body } = &mut ops[k] else { unreachable!() };
+                head.args[1] = start;
+                head.args[2] = end;
+                for t in &adds {
+                    rename(body, t, &ivar);
+                }
+                drop_prev = from_sub;
+            }
+        }
+        if drop_prev {
+            ops.remove(k - 1);
+            continue;
+        }
+        match &mut ops[k] {
+            Op::If { then, otherwise, .. } => {
+                shift_in(then, root);
+                if let Some(o) = otherwise {
+                    shift_in(o, root);
+                }
+            }
+            Op::Repeat { body, .. } => shift_in(body, root),
+            Op::Action(_) => {}
+        }
+        k += 1;
+    }
+}
+
+/// The temporaries set to `$i + 1` (or `1 + $i`) in `ops`.
+fn collect_plus_one(ops: &[Op], i: &str, out: &mut Vec<String>) {
+    for op in ops {
+        match op {
+            Op::Action(a) => {
+                if a.block == "set_var" && a.action == "+" && a.args.len() == 3 && a.tags.is_empty() {
+                    let one = Item::Num("1".into());
+                    let is_i = |x: &Item| matches!(x, Item::Var { name, scope: Scope::Line } if name == i);
+                    let plus_one = (is_i(&a.args[1]) && a.args[2] == one) || (a.args[1] == one && is_i(&a.args[2]));
+                    if plus_one && let Item::Var { name: t, .. } = &a.args[0] {
+                        out.push(t.clone());
+                    }
+                }
+            }
+            Op::If { then, otherwise, .. } => {
+                collect_plus_one(then, i, out);
+                if let Some(o) = otherwise {
+                    collect_plus_one(o, i, out);
+                }
+            }
+            Op::Repeat { body, .. } => collect_plus_one(body, i, out),
+        }
+    }
+}
+
+/// `set_var op ($t, ...)` followed by `set_var = ($x, $t)`, where `$t` is
+/// used nowhere else, becomes `set_var op ($x, ...)`.
+fn retarget_results(line: &mut Line) {
+    let snapshot = line.ops.clone();
+    retarget_in(&mut line.ops, &snapshot);
+}
+
+fn retarget_in(ops: &mut Vec<Op>, root: &[Op]) {
+    let mut k = 0;
+    while k + 1 < ops.len() {
+        let mut merged = false;
+        if let (Op::Action(a), Op::Action(b)) = (&ops[k], &ops[k + 1])
+            && b.block == "set_var"
+            && b.action == "="
+            && b.args.len() == 2
+            && let Item::Var { name: t, scope: Scope::Line } = &b.args[1]
+            && is_temp(t)
+            && count_mentions(root, t) == 2
+            && count_writes(root, t) == 1
+        {
+            let dest = b.args[0].clone();
+            let t = t.clone();
+            let slot = if a.block == "set_var" && !changes_in_place(a) && matches!(a.args.first(), Some(Item::Var { name, .. }) if *name == t) {
+                Some(0)
+            } else if a.block == "call_func" {
+                a.args[..a.outputs].iter().position(|i| matches!(i, Item::Var { name, .. } if *name == t))
+            } else {
+                None
+            };
+            if let Some(slot) = slot {
+                let Op::Action(a) = &mut ops[k] else { unreachable!() };
+                a.args[slot] = dest;
+                ops.remove(k + 1);
+                merged = true;
+            }
+        }
+        if !merged {
+            match &mut ops[k] {
+                Op::If { then, otherwise, .. } => {
+                    retarget_in(then, root);
+                    if let Some(o) = otherwise {
+                        retarget_in(o, root);
+                    }
+                }
+                Op::Repeat { body, .. } => retarget_in(body, root),
+                Op::Action(_) => {}
+            }
+            k += 1;
+        }
+    }
+    if let Some(last) = ops.last_mut() {
+        match last {
+            Op::If { then, otherwise, .. } => {
+                retarget_in(then, root);
+                if let Some(o) = otherwise {
+                    retarget_in(o, root);
+                }
+            }
+            Op::Repeat { body, .. } => retarget_in(body, root),
+            Op::Action(_) => {}
+        }
+    }
+}
+
+/// Whether `op` writes a variable other than a line variable, or runs other
+/// code (a function, a process, a wait).
+fn writes_stored_or_calls(op: &Op) -> bool {
+    let action = |a: &Action| {
+        matches!(a.block.as_str(), "call_func" | "start_process" | "control")
+            || (a.block == "set_var" || a.block == "repeat") && matches!(a.args.first(), Some(Item::Var { scope, .. }) if *scope != Scope::Line)
+            || a.action == "PopListValue" && a.args.iter().any(|i| matches!(i, Item::Var { scope, .. } if *scope != Scope::Line))
+    };
+    match op {
+        Op::Action(a) => action(a),
+        Op::If { cond, then, otherwise } => action(cond) || then.iter().any(writes_stored_or_calls) || otherwise.as_ref().is_some_and(|o| o.iter().any(writes_stored_or_calls)),
+        Op::Repeat { head, body } => action(head) || body.iter().any(writes_stored_or_calls),
+    }
+}
+
+/// How many arguments are exactly line variable `var` (not text naming it).
+fn count_exact(ops: &[Op], var: &str) -> usize {
+    let in_action = |a: &Action| a.args.iter().filter(|i| matches!(i, Item::Var { name, scope: Scope::Line } if name == var)).count();
+    ops.iter()
+        .map(|op| match op {
+            Op::Action(a) => in_action(a),
+            Op::If { cond, then, otherwise } => in_action(cond) + count_exact(then, var) + otherwise.as_ref().map_or(0, |o| count_exact(o, var)),
+            Op::Repeat { head, body } => in_action(head) + count_exact(body, var),
+        })
+        .sum()
+}
+
+/// The line variables interpolated into a variable name (`%var(~1)/coins`).
+fn name_vars(name: &str) -> Vec<String> {
+    name.split("%var(").skip(1).filter_map(|p| p.split_once(')').map(|(n, _)| n.to_owned())).collect()
+}
+
+/// Whether `op` may change line variable `var`: writing it, changing it in
+/// place, or passing it to a function (whose `var` parameters may change it).
+fn may_write(op: &Op, var: &str) -> bool {
+    let action = |a: &Action| {
+        a.writes(var)
+            || (matches!(a.block.as_str(), "call_func" | "start_process") || a.action == "PopListValue")
+                && a.args.iter().any(|i| i.mentions(var))
+    };
+    match op {
+        Op::Action(a) => action(a),
+        Op::If { cond, then, otherwise } => {
+            action(cond) || then.iter().any(|o| may_write(o, var)) || otherwise.as_ref().is_some_and(|o| o.iter().any(|o| may_write(o, var)))
+        }
+        Op::Repeat { head, body } => action(head) || body.iter().any(|o| may_write(o, var)),
+    }
+}
+
+/// Removes the only definition of temporary `$t` (a copy, or a computation
+/// that `$v` already holds) and reads `$v` wherever `$t` was read.
+fn rename(ops: &mut Vec<Op>, t: &str, v: &Item) {
+    let Item::Var { name: vname, .. } = v else { unreachable!() };
+    let is_copy = |op: &Op| {
+        matches!(op, Op::Action(a) if a.block == "set_var"
+            && matches!(a.args.first(), Some(Item::Var { name, scope: Scope::Line }) if name == t))
+    };
+    ops.retain(|op| !is_copy(op));
+    let from = format!("%var({t})");
+    let to = format!("%var({vname})");
+    let fix = |a: &mut Action| {
+        for item in &mut a.args {
+            match item {
+                Item::Var { name, scope: Scope::Line } if name == t => *item = v.clone(),
+                Item::Var { name, .. } | Item::Txt(name) | Item::Comp(name) if name.contains(&from) => *name = name.replace(&from, &to),
+                _ => {}
+            }
+        }
+    };
+    for op in ops.iter_mut() {
+        match op {
+            Op::Action(a) => fix(a),
+            Op::If { cond, then, otherwise } => {
+                fix(cond);
+                rename(then, t, v);
+                if let Some(o) = otherwise {
+                    rename(o, t, v);
+                }
+            }
+            Op::Repeat { head, body } => {
+                fix(head);
+                rename(body, t, v);
+            }
+        }
+    }
+}
+
+/// `set_var` actions that change the list, dictionary or number in their
+/// first slot in place: they read it as well as write it.
+pub fn changes_in_place(a: &Action) -> bool {
+    a.block == "set_var"
+        && matches!(
+            a.action.as_str(),
+            "AppendValue" | "AppendList" | "SetListValue" | "InsertListValue" | "RemoveListIndex" | "RemoveListValue"
+                | "SortList" | "ReverseList" | "DedupList" | "RandomizeList" | "TrimList"
+                | "SetDictValue" | "RemoveDictEntry" | "ClearDict" | "AppendDict" | "SortDict" | "+=" | "-="
+        )
+}
+
+/// Remove compiler temporaries that are never read: their `set_var =
+/// $t, value` assignments, and any in-place changes to them (a copy of a list
+/// that is only appended to).
 fn remove_dead_temps(line: &mut Line) {
     loop {
         let mut assigned = Vec::new();
@@ -558,7 +943,7 @@ fn count_mentions(ops: &[Op], var: &str) -> usize {
 
 fn remove_assigns(ops: &mut Vec<Op>, dead: &[String]) {
     ops.retain(|op| {
-        !matches!(op, Op::Action(a) if a.block == "set_var" && a.action == "="
+        !matches!(op, Op::Action(a) if a.block == "set_var" && (a.action == "=" || changes_in_place(a))
             && matches!(a.args.first(), Some(Item::Var { name, scope: Scope::Line }) if dead.contains(name)))
     });
     for op in ops.iter_mut() {

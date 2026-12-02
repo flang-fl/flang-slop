@@ -60,3 +60,5 @@ A list of structs (for example a list of `Upgrade`s) can be stored as a list of 
 A. DiamondFire lists and dictionaries are typed native collections, provisionally `DfList(T)` and `DfDict(K, V)`. Indices are 0-based as elsewhere in flang; the compiler converts to DiamondFire's 1-based indices.
 
 Sub-question: for now, a struct stored in a collection is represented as a dictionary from field name to value. A later opt-in (such as a flag) may store collections of structs as parallel lists for performance.
+
+Qualification (asked while implementing): a struct with a single runtime field, such as `df.Player` (a UUID), is stored as that field's value, not as a one-entry dictionary, so `df.players()` remains DiamondFire's own list. Dictionary keys are text on DiamondFire (`SetDictValue` takes a text key), so `DfDict(K, V)` currently requires `K` to be `DfString`.

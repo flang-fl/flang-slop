@@ -97,6 +97,15 @@ def parse_blocks(blocks):
     return out
 
 
+def copy(v):
+    """Lists and dictionaries are copied on assignment (deeply)."""
+    if isinstance(v, list):
+        return [copy(x) for x in v]
+    if isinstance(v, dict):
+        return {k: copy(x) for k, x in v.items()}
+    return v
+
+
 class Sim:
     def __init__(self, path):
         self.funcs = {}
@@ -108,6 +117,8 @@ class Sim:
                 params = [it['item']['data'] for it in sorted(head['args']['items'], key=lambda i: i['slot'])]
                 self.funcs[head['data']] = (params, parse_blocks(blocks[1:]))
         self.steps = 0
+        # Game and saved variables, by scope and (interpolated) name.
+        self.store = Frame()
 
     # -- values --
     def items(self, b):
@@ -118,13 +129,21 @@ class Sim:
         if k == 'num':
             return parse_number(d['name'])
         if k == 'var':
-            assert d['scope'] == 'line', d
-            return fr.get(d['name'])
+            f, n = self.ref(fr, item)
+            return f.get(n)
         if k == 'g_val' and d['type'] == 'Microseconds Since Startup':
             return self.steps * 100  # a stand-in clock: 0.1 µs per block run
         if k == 'txt':
             return re.sub(r'%var\(([^)]*)\)', lambda m: self.show(fr.get(m.group(1))), d['name'])
         raise ValueError(f'item {k}')
+
+    def ref(self, fr, item):
+        """The frame and name a variable item refers to."""
+        d = item['data']
+        if d['scope'] == 'line':
+            return fr.resolve(d['name'])
+        name = re.sub(r'%var\(([^)]*)\)', lambda m: self.show(fr.get(m.group(1))), d['name'])
+        return self.store, f"{d['scope']}:{name}"
 
     def show(self, v):
         return num_to_string(v) if isinstance(v, int) else v
@@ -151,10 +170,9 @@ class Sim:
         for p, it in zip(params, items):
             if p['type'] == 'var':
                 assert it['id'] == 'var'
-                fr.refs[p['name']] = caller.resolve(it['data']['name'])
+                fr.refs[p['name']] = self.ref(caller, it)
             else:
-                v = self.value(caller, it)
-                fr.vars[p['name']] = list(v) if isinstance(v, list) else v
+                fr.vars[p['name']] = copy(self.value(caller, it))
         try:
             self.run(fr, body)
         except Return:
@@ -203,6 +221,11 @@ class Sim:
                     fr.set(var, v)
                     self.run(fr, kids)
                     v += 1000
+            elif a == 'ForEach':
+                var = it[0]['data']['name']
+                for v in copy(self.value(fr, it[1])):
+                    fr.set(var, v)
+                    self.run(fr, kids)
             elif a == 'Forever':
                 for _ in range(100000):
                     self.run(fr, kids)
@@ -222,6 +245,12 @@ class Sim:
             return any(a == r for r in rest)
         if op == '!=':
             return all(a != r for r in rest)
+        if op == 'InRange':
+            return rest[0] <= a <= rest[1]
+        if op == 'ListContains':
+            return any(r in a for r in rest)
+        if op == 'DictHasKey':
+            return rest[0] in a
         r = rest[0]
         return {'<': a < r, '<=': a <= r, '>': a > r, '>=': a >= r}[op]
 
@@ -230,26 +259,58 @@ class Sim:
         it = self.items(b)
         tags = {x['data']['tag']: x['data']['option'] for x in it if x['id'] == 'bl_tag'}
         it = [x for x in it if x['id'] != 'bl_tag']
-        dst = it[0]['data']['name']
+        F, N = self.ref(fr, it[0])
         vals = [self.value(fr, x) for x in it[1:]]
         if a == '=':
-            r = list(vals[0]) if isinstance(vals[0], list) else vals[0]
+            r = copy(vals[0])
         elif a == 'CreateList':
-            r = list(vals)
+            r = copy(list(vals))
         elif a == 'AppendValue':
-            r = fr.get(dst) + vals
+            r = F.get(N) + copy(vals)
+        elif a == 'InsertListValue':
+            l, i = list(F.get(N)), jdiv(vals[0], 1000)
+            assert 1 <= i <= len(l) + 1, ('InsertListValue out of range', i, len(l))
+            l.insert(i - 1, copy(vals[1]))
+            r = l
+        elif a == 'PopListValue':
+            SF, SN = self.ref(fr, it[1])
+            l = list(SF.get(SN))
+            i = jdiv(vals[1], 1000) if len(vals) > 1 else len(l)
+            r = l.pop(i - 1) if 1 <= i <= len(l) else 0
+            SF.set(SN, l)
+        elif a == 'GetValueIndex':
+            l = vals[0]
+            r = (l.index(vals[1]) + 1) * 1000 if vals[1] in l else 0
+        elif a == 'CreateDict':
+            r = {}
+        elif a == 'SetDictValue':
+            r = dict(F.get(N))
+            r[vals[0]] = copy(vals[1])
+        elif a == 'GetDictValue':
+            r = copy(vals[0].get(vals[1], 0))
+        elif a == 'GetDictSize':
+            r = len(vals[0]) * 1000
+        elif a == 'GetDictKeys':
+            r = list(vals[0].keys())
+        elif a == 'GetDictValues':
+            r = copy(list(vals[0].values()))
+        elif a == 'RemoveDictEntry':
+            r = dict(F.get(N))
+            r.pop(vals[0], None)
+        elif a == 'ClearDict':
+            r = {}
         elif a == 'GetListValue':
             l, i = vals[0], jdiv(vals[1], 1000)
             r = l[i - 1] if 1 <= i <= len(l) else 0
         elif a == 'SetListValue':
-            l, i = list(fr.get(dst)), jdiv(vals[0], 1000)
+            l, i = list(F.get(N)), jdiv(vals[0], 1000)
             assert 1 <= i <= len(l), ('SetListValue out of range', i, len(l))
             l[i - 1] = vals[1]
             r = l
         elif a == 'ListLength':
             r = len(vals[0]) * 1000
         elif a == 'RemoveListIndex':
-            l = list(fr.get(dst))
+            l = list(F.get(N))
             for v in sorted((jdiv(v, 1000) for v in vals), reverse=True):
                 del l[v - 1]
             r = l
@@ -275,9 +336,9 @@ class Sim:
             if tags.get('Division Mode') == 'Floor result':
                 r = jdiv(r, 1000) * 1000
         elif a == '+=':
-            r = wrap(fr.get(dst) + sum(vals))
+            r = wrap(F.get(N) + sum(vals))
         elif a == '-=':
-            r = wrap(fr.get(dst) - sum(vals))
+            r = wrap(F.get(N) - sum(vals))
         elif a == '%':
             r = 0 if vals[1] == 0 else jrem(vals[0], vals[1])
         elif a == 'RandomNumber':
@@ -331,4 +392,4 @@ class Sim:
                 raise ValueError(op)
         else:
             raise ValueError(a)
-        fr.set(dst, r)
+        F.set(N, r)

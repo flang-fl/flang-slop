@@ -33,6 +33,10 @@ pub struct ImplDecl {
 #[derive(Debug)]
 pub struct TraitDecl {
     pub params: Vec<(Ident, Option<Expr>)>,
+    /// Required traits: `trait: A + B { ... }` (Question 094).
+    pub supers: Vec<Expr>,
+    /// Associated types: `comp Out: type = Self;` (Question 093).
+    pub assoc: Vec<(Ident, Option<Expr>)>,
     pub members: Vec<TraitMember>,
     pub span: Span,
 }
@@ -64,6 +68,8 @@ pub struct Param {
     pub name: Ident,
     pub ty: Expr,
     pub comp: bool,
+    /// `mut name: T`: the caller's variable, for the call (Question 098).
+    pub mutable: bool,
 }
 
 #[derive(Debug)]
@@ -76,6 +82,8 @@ pub struct FnDecl {
     pub comp_only: bool,
     /// `inline fn`: always expanded at the call site.
     pub inline: bool,
+    /// `-> mut T`: returns a place, not a value (Question 100).
+    pub ret_mut: bool,
     pub span: Span,
 }
 
@@ -205,9 +213,15 @@ pub enum ExprKind {
     Ident(String),
     SelfType,
     Field(Box<Expr>, Ident),
+    /// `value?`: the `Some` payload, or return `.None` (Question 097).
+    Try(Box<Expr>),
     /// `value.(Trait).member` (Question 033).
     QualField(Box<Expr>, Box<Expr>, Ident),
     Call(Box<Expr>, Vec<Expr>),
+    /// `mut place` as a call argument, for a `mut` parameter (Question 098).
+    MutArg(Box<Expr>),
+    /// `xs[i]`, `d[k]` (Question 099).
+    Index(Box<Expr>, Box<Expr>),
     StructLit(Box<Expr>, Vec<(Ident, Expr)>),
     /// `.Name` / `.Name(payload)`, typed by context.
     Variant(Ident, Option<Box<Expr>>),

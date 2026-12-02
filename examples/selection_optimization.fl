@@ -1,0 +1,16 @@
+comp df = @import("df");
+
+fn join(e: df.Join) {
+    let player = e.player();
+    player.action_bar("Hello World");
+    player.send("Hello World");
+}
+
+comp build = comp fn(ctx: BuildContext) {
+    match ctx {
+        .DiamondFire(plot) => {
+            plot.handle(join);
+        }
+        .Native(_) => @compile_error("Evil")
+    }
+}

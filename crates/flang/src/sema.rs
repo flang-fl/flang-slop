@@ -20,6 +20,8 @@ use crate::parser::parse_file;
 use crate::source::{Diag, SourceMap, Span};
 use crate::types::*;
 
+mod collections;
+mod places;
 mod traits;
 
 pub const DF_STDLIB: &str = include_str!("../std/df.fl");
@@ -156,7 +158,14 @@ pub struct Compiler {
     pub traits: Vec<TraitInfo>,
     pub impls: Vec<ImplInfo>,
     pending_impls: VecDeque<PendingImpl>,
+    /// The std's `Option` type function, marked `@lang("Option", ...)`.
+    lang_option: Option<(usize, usize)>,
+    /// The std's type functions that make the method namespaces of
+    /// `DfList(T)` and `DfDict(K, V)` (Question 085).
+    lang_list: Option<Rc<FuncVal>>,
+    lang_dict: Option<Rc<FuncVal>>,
     pub lists: Vec<Ty>,
+    pub dicts: Vec<(Ty, Ty)>,
     files: HashMap<PathBuf, Ty>,
     prelude: Env,
     type_memo: HashMap<String, Val>,
@@ -198,6 +207,13 @@ fn poison() -> Val {
 
 fn is_poison(v: &Val) -> bool {
     matches!(v, Val::Builtin("poison", _))
+}
+
+/// The result of a runtime `match` being lowered.
+struct RtMatch {
+    slots: Option<(Val, Ty)>,
+    unit: bool,
+    valued: bool,
 }
 
 /// Saved evaluation state to roll back to after a recovered error.
@@ -253,7 +269,11 @@ impl Compiler {
             traits: Vec::new(),
             impls: Vec::new(),
             pending_impls: VecDeque::new(),
+            lang_option: None,
+            lang_list: None,
+            lang_dict: None,
             lists: Vec::new(),
+            dicts: Vec::new(),
             files: HashMap::new(),
             prelude: prelude.clone(),
             type_memo: HashMap::new(),
@@ -279,6 +299,8 @@ impl Compiler {
         c.unions.push(UnionInfo {
             name: "BuildContext".into(),
             named: true,
+            option: false,
+            file: None,
             variants: vec![("DiamondFire".into(), Some(Ty::DfTarget)), ("Native".into(), Some(Ty::NativeTarget))],
         });
         c.build_context = Ty::Union(0);
@@ -302,6 +324,7 @@ impl Compiler {
             prelude.define(name, Binding::Val(Val::Type(ty)));
         }
         prelude.define("DfList", Binding::Val(Val::Builtin("DfList", Box::new(Val::Unit))));
+        prelude.define("DfDict", Binding::Val(Val::Builtin("DfDict", Box::new(Val::Unit))));
         c
     }
 
@@ -348,6 +371,7 @@ impl Compiler {
             cache: HashMap::new(),
             env: Some(file_env),
             is_file: true,
+            file: Some(file),
         });
         Ok(Ty::Struct(sid))
     }
@@ -391,6 +415,11 @@ impl Compiler {
             Ty::DfSound => "DfSound".into(),
             Ty::DfItem => "DfItem".into(),
             Ty::DfList(i) => format!("DfList({})", self.ty_name(self.lists[i as usize])),
+            Ty::DfDict(i) => {
+                let (k, v) = self.dicts[i as usize];
+                format!("DfDict({}, {})", self.ty_name(k), self.ty_name(v))
+            }
+            Ty::DfAny => "DfAny".into(),
             Ty::Struct(i) => self.structs[i as usize].name.clone(),
             Ty::Union(i) => self.unions[i as usize].name.clone(),
             Ty::DfTarget => "DfTarget".into(),
@@ -416,7 +445,7 @@ impl Compiler {
             Val::Str(_) => Ty::Str,
             Val::Type(_) | Val::Trait(_) => Ty::Type,
             Val::Func(_) | Val::Builtin(..) => Ty::Fn,
-            Val::Struct(t, _) | Val::Union(t, _, _) | Val::Rt(t, _) => *t,
+            Val::Struct(t, _) | Val::Union(t, _, _) | Val::Rt(t, _) | Val::RtUnion(t, _) => *t,
             Val::DfTarget => Ty::DfTarget,
             Val::NativeTarget => Ty::NativeTarget,
         }
@@ -443,6 +472,7 @@ impl Compiler {
             Val::NativeTarget => "NativeTarget".into(),
             Val::Builtin(n, r) => format!("builtin {n} {}", self.key(r)),
             Val::Trait(t) => format!("trait#{t}"),
+            Val::RtUnion(t, leaves) => format!("rtunion{t:?}[{}]", leaves.iter().map(|l| self.key(l)).collect::<Vec<_>>().join(",")),
         }
     }
 
@@ -659,6 +689,19 @@ impl Compiler {
                 Ok(())
             }
             Ty::Unit => Ok(()),
+            // A tag (or, when flat, the code of the active alternative), then
+            // each alternative's payload leaves (Question 049).
+            Ty::Union(uid) => {
+                out.push(Ty::DfNum);
+                if self.flat_width(ty).is_none() {
+                    for (_, p) in self.unions[uid as usize].variants.clone() {
+                        if let Some(p) = p {
+                            self.leaf_types(p, out).map_err(|_| self.ty_name(p))?;
+                        }
+                    }
+                }
+                Ok(())
+            }
             t if t.df_kind().is_some() => {
                 out.push(t);
                 Ok(())
@@ -685,8 +728,80 @@ impl Compiler {
                 Val::Struct(ty, Rc::new(fields.into_iter().map(|(_, f)| self.rebuild(f, leaves)).collect()))
             }
             Ty::Unit => Val::Unit,
+            Ty::Union(_) => {
+                let n = self.leaf_count(ty);
+                Val::RtUnion(ty, Rc::new(leaves.take(n).collect()))
+            }
             _ => leaves.next().expect("leaf count"),
         }
+    }
+
+    fn leaf_count(&self, ty: Ty) -> usize {
+        let mut out = Vec::new();
+        let _ = self.leaf_types(ty, &mut out);
+        out.len()
+    }
+
+    // ---- runtime unions (Question 049) -------------------------------------
+    //
+    // A union whose alternatives carry nothing, or only such "flat" unions, is
+    // one number: the code of its active alternative, nested alternatives
+    // numbered consecutively (`Option(Ordering)`: None 0, Some(Less) 1, ...).
+    // Any other union is a tag number followed by every alternative's payload
+    // leaves; inactive payloads hold placeholder values.
+
+    /// How many codes a flat union uses, or `None` if it is not flat.
+    fn flat_width(&self, ty: Ty) -> Option<u32> {
+        let Ty::Union(uid) = ty else { return None };
+        let mut n = 0;
+        for (_, p) in &self.unions[uid as usize].variants {
+            n += match p {
+                None => 1,
+                Some(p) => self.flat_width(*p)?,
+            };
+        }
+        Some(n)
+    }
+
+    /// The first code of alternative `idx` of a flat union, and how many it uses.
+    fn flat_range(&self, uid: u32, idx: usize) -> (u32, u32) {
+        let width = |p: &Option<Ty>| p.map_or(1, |p| self.flat_width(p).unwrap_or(1));
+        let vs = &self.unions[uid as usize].variants;
+        (vs[..idx].iter().map(|v| width(&v.1)).sum(), width(&vs[idx].1))
+    }
+
+    /// The code item of a flat union value.
+    fn flat_code(&mut self, v: Val, cx: &mut Cx, span: Span) -> R<DfItem> {
+        match v {
+            Val::RtUnion(_, leaves) => Ok(self.item_of(leaves[0].clone(), cx, span)?.0),
+            Val::Union(Ty::Union(uid), idx, payload) => {
+                let (start, _) = self.flat_range(uid, idx);
+                let Some(p) = payload else { return Ok(DfItem::Num(start.to_string())) };
+                match self.flat_code(*p, cx, span)? {
+                    DfItem::Num(n) => Ok(DfItem::Num((start + n.parse::<u32>().unwrap_or(0)).to_string())),
+                    inner if start == 0 => Ok(inner),
+                    inner => {
+                        let t = DfItem::line(cx.temp());
+                        cx.action(set_var("+", vec![t.clone(), inner, DfItem::Num(start.to_string())]));
+                        Ok(t)
+                    }
+                }
+            }
+            other => {
+                let t = self.ty_of(&other);
+                err(span, format!("expected a union value, found `{}`", self.ty_name(t)))
+            }
+        }
+    }
+
+    /// A placeholder for an inactive payload leaf.
+    fn placeholder(&self, t: Ty, span: Span) -> R<DfItem> {
+        Ok(match t.df_kind() {
+            Some("num") => DfItem::Num("0".into()),
+            Some("txt") => DfItem::Txt(String::new()),
+            Some("comp") => DfItem::Comp(String::new()),
+            _ => return err(span, format!("a runtime union whose payload contains `{}` is not supported yet", self.ty_name(t))),
+        })
     }
 
     /// Fresh line variables for each runtime leaf of `ty`.
@@ -713,6 +828,15 @@ impl Compiler {
                 .flat_map(|(n, f)| self.leaf_paths(f, &format!("{base}.{n}")))
                 .collect(),
             Ty::Unit => Vec::new(),
+            Ty::Union(uid) if self.flat_width(ty).is_none() => {
+                let mut out = vec![format!("{base}.tag")];
+                for (n, p) in self.unions[uid as usize].variants.clone() {
+                    if let Some(p) = p {
+                        out.extend(self.leaf_paths(p, &format!("{base}.{n}")));
+                    }
+                }
+                out
+            }
             _ => vec![base.to_owned()],
         }
     }
@@ -728,6 +852,31 @@ impl Compiler {
                 Ok(())
             }
             (Val::Unit, _) | (Val::Never, _) => Ok(()),
+            (Val::RtUnion(_, leaves), Ty::Union(_)) => {
+                for l in leaves.iter() {
+                    out.push(self.item_of(l.clone(), cx, span)?.0);
+                }
+                Ok(())
+            }
+            (v @ Val::Union(..), Ty::Union(_)) if self.flat_width(ty).is_some() => {
+                out.push(self.flat_code(v, cx, span)?);
+                Ok(())
+            }
+            (Val::Union(_, idx, payload), Ty::Union(uid)) => {
+                out.push(DfItem::Num(idx.to_string()));
+                let mut payload = payload;
+                for (j, (_, p)) in self.unions[uid as usize].variants.clone().into_iter().enumerate() {
+                    let Some(p) = p else { continue };
+                    if j == idx {
+                        self.flatten(*payload.take().unwrap(), p, out, cx, span)?;
+                    } else {
+                        for t in self.leaf_types_at(p, span)? {
+                            out.push(self.placeholder(t, span)?);
+                        }
+                    }
+                }
+                Ok(())
+            }
             (v, t) => {
                 let (item, _, _) = self.item_of(v, cx, span)?;
                 if t.df_kind().is_none() {
@@ -790,6 +939,8 @@ impl Compiler {
             Val::Struct(t, fields) => {
                 Val::Struct(t, Rc::new(fields.iter().map(|f| self.stabilize(f.clone(), cx)).collect()))
             }
+            Val::RtUnion(t, leaves) => Val::RtUnion(t, Rc::new(leaves.iter().map(|f| self.stabilize(f.clone(), cx)).collect())),
+            Val::Union(t, i, Some(p)) => Val::Union(t, i, Some(Box::new(self.stabilize(*p, cx)))),
             other => other,
         }
     }
@@ -1031,6 +1182,9 @@ impl Compiler {
                 self.traits.push(TraitInfo { name: "<anonymous trait>".into(), named: false, decl: decl.clone(), env: env.clone(), lang: None });
                 Ok(Val::Trait(self.traits.len() as u32 - 1))
             }
+            ExprKind::Try(x) => self.try_expr(x, env, cx, span),
+            ExprKind::Index(base, index) => self.index_expr(base, index, env, cx, span),
+            ExprKind::MutArg(_) => err(span, "`mut` marks an argument for a `mut` parameter; it can only appear directly in a call's arguments (Question 098)"),
             ExprKind::QualField(_, _, field) => {
                 err(field.span, format!("a trait-qualified member is called: write `value.(Trait).{}(...)`", field.name))
             }
@@ -1170,6 +1324,16 @@ impl Compiler {
                 let ty = self.ty_of(&place);
                 return self.assign_rt(place, ty, op, value, env, cx, span);
             }
+        // A stored value (`coins[p] = 5`) or another place a function returns.
+        if matches!(target.kind, ExprKind::Index(..) | ExprKind::Call(..) | ExprKind::Field(..))
+            && let Some(place) = self.eval_place_unless_local(target, env, cx)?
+        {
+            let ty = self.ty_of(&place);
+            return self.assign_rt(place, ty, op, value, env, cx, span);
+        }
+        if let ExprKind::Index(base, index) = &target.kind {
+            return self.assign_index(base, index, op, value, env, cx, span);
+        }
         let mut path = Vec::new();
         let mut root = target;
         while let ExprKind::Field(base, field) = &root.kind {
@@ -1339,7 +1503,8 @@ impl Compiler {
                 let v = self.expr(p, env, cx, Some(pty))?;
                 let v = self.coerce(v, pty, p.span)?;
                 if v.is_runtime() {
-                    return err(p.span, "runtime union values are not lowered to DiamondFire yet");
+                    // Checks that the union has a DiamondFire representation.
+                    self.leaf_types_at(ty, p.span)?;
                 }
                 Ok(Val::Union(ty, idx, Some(Box::new(v))))
             }
@@ -1371,6 +1536,7 @@ impl Compiler {
             cache: HashMap::new(),
             env: Some(senv.clone()),
             is_file: false,
+            file: Some(decl.span.file),
         });
         let mut fields = Vec::new();
         for (name, ty_expr) in &decl.fields {
@@ -1402,7 +1568,7 @@ impl Compiler {
             };
             variants.push((name.name.clone(), ty));
         }
-        self.unions.push(UnionInfo { name: "<anonymous union>".into(), named: false, variants });
+        self.unions.push(UnionInfo { name: "<anonymous union>".into(), named: false, option: false, file: Some(decl.span.file), variants });
         Ok(Val::Type(Ty::Union(self.unions.len() as u32 - 1)))
     }
 
@@ -1540,6 +1706,27 @@ impl Compiler {
         }
         if cx.comp {
             return err(span, format!("`{}` on `{}` runs on DiamondFire, not during compilation", op.symbol(), self.ty_name(lt)));
+        }
+        // Whole-number constants (such as an index plus 1) fold: exact, as
+        // DiamondFire computes them, while far below its limits.
+        if lt == Ty::DfNum
+            && let (Val::Rt(_, Opd::Item { item: DfItem::Num(a), .. }), Val::Rt(_, Opd::Item { item: DfItem::Num(b), .. })) = (&lv, &rv)
+            && let (Ok(a), Ok(b)) = (a.parse::<i64>(), b.parse::<i64>())
+            && a.abs() < 1 << 40
+            && b.abs() < 1 << 40
+        {
+            let num = |n: i64| Ok(Val::rt(Ty::DfNum, DfItem::Num(n.to_string()), false));
+            match op {
+                BinOp::Add => return num(a + b),
+                BinOp::Sub => return num(a - b),
+                BinOp::Eq => return Ok(Val::Bool(a == b)),
+                BinOp::Ne => return Ok(Val::Bool(a != b)),
+                BinOp::Lt => return Ok(Val::Bool(a < b)),
+                BinOp::Le => return Ok(Val::Bool(a <= b)),
+                BinOp::Gt => return Ok(Val::Bool(a > b)),
+                BinOp::Ge => return Ok(Val::Bool(a >= b)),
+                _ => {}
+            }
         }
         if op.is_comparison() {
             let action = match op {
@@ -1796,6 +1983,7 @@ impl Compiler {
         let name = cx.fresh(&var.name);
         let var_item = DfItem::line(name);
         let benv = env.child();
+        let mut decode = None;
         let head = match iter {
             ForIter::Range(a, b) => {
                 let start = self.expr(a, env, cx, Some(Ty::DfNum))?;
@@ -1816,7 +2004,7 @@ impl Compiler {
                     }
                 };
                 benv.define_at(&var.name, Binding::Val(Val::rt(Ty::DfNum, var_item.clone(), false)), var.span);
-                exact_action("repeat", "Range").with_args(vec![var_item, start, last])
+                exact_action("repeat", "Range").with_args(vec![var_item.clone(), start, last])
             }
             ForIter::Expr(e) => {
                 let list = self.expr(e, env, cx, None)?;
@@ -1825,10 +2013,7 @@ impl Compiler {
                     return err(e.span, format!("cannot iterate over `{}` at runtime; use a range or a DfList", self.ty_name(t)));
                 };
                 let elem = self.lists[i as usize];
-                let leaves = self.leaf_types_at(elem, e.span)?;
-                if leaves.len() != 1 {
-                    return err(e.span, format!("list elements of type `{}` must have exactly one runtime field", self.ty_name(elem)));
-                }
+                let stored = self.elem_ty(elem, e.span)?;
                 let list = self.stabilize(list, cx);
                 let (mut list_item, _, _) = self.item_of(list, cx, e.span)?;
                 if !list_item.is_var() {
@@ -1836,12 +2021,23 @@ impl Compiler {
                     cx.action(set_var("=", vec![t.clone(), list_item]));
                     list_item = t;
                 }
-                let value = self.rebuild(elem, &mut std::iter::once(Val::rt(leaves[0], var_item.clone(), false)));
-                benv.define_at(&var.name, Binding::Val(value), var.span);
-                exact_action("repeat", "ForEach").with_args(vec![var_item, list_item])
+                // Read in the body: a struct element is a dictionary (Question 085).
+                decode = Some((elem, stored));
+                exact_action("repeat", "ForEach").with_args(vec![var_item.clone(), list_item])
             }
         };
         cx.push();
+        if let (Some((elem, stored)), ForIter::Expr(e)) = (decode, iter) {
+            let value = self.elem_decode(Val::rt(stored, var_item.clone(), false), elem, cx, e.span);
+            let value = match value {
+                Ok(v) => v,
+                Err(c) => {
+                    cx.pop();
+                    return Err(c);
+                }
+            };
+            benv.define_at(&var.name, Binding::Val(value), var.span);
+        }
         cx.loop_depth += 1;
         cx.rt_depth += 1;
         let v = self.block(body, &benv, cx, None);
@@ -1858,10 +2054,10 @@ impl Compiler {
 
     fn match_expr(&mut self, scrutinee: &Expr, arms: &[MatchArm], env: &Env, cx: &mut Cx, want: Option<Ty>, span: Span) -> R<Val> {
         let v = self.expr(scrutinee, env, cx, None)?;
-        if v.is_runtime() {
-            return err(scrutinee.span, "`match` on runtime values is not lowered to DiamondFire yet");
-        }
         let ty = self.ty_of(&v);
+        if v.is_runtime() && !matches!(ty, Ty::Union(_)) {
+            return err(scrutinee.span, "`match` on runtime values other than unions is not lowered to DiamondFire yet");
+        }
         if let Ty::Union(uid) = ty {
             let variants = self.unions[uid as usize].variants.clone();
             let mut covered = vec![false; variants.len()];
@@ -1885,6 +2081,22 @@ impl Compiler {
                 let missing: Vec<_> = variants.iter().zip(&covered).filter(|(_, c)| !**c).map(|(v, _)| format!(".{}", v.0)).collect();
                 return err(span, format!("non-exhaustive match: missing {}", missing.join(", ")));
             }
+        }
+        if let Val::RtUnion(..) = v {
+            if cx.comp {
+                return err(scrutinee.span, "this value is only known at runtime, so it cannot be matched during compilation");
+            }
+            let v = self.stabilize(v, cx);
+            cx.rt_depth += 1;
+            let mut out = RtMatch { slots: None, unit: false, valued: false };
+            let r = self.rt_match_arm(&v, arms, 0, env, cx, want, &mut out, span);
+            cx.rt_depth -= 1;
+            r?;
+            return Ok(match out.slots {
+                Some((place, _)) => place,
+                None if out.unit => Val::Unit,
+                None => Val::Never,
+            });
         }
         for arm in arms {
             let aenv = env.child();
@@ -1913,6 +2125,162 @@ impl Compiler {
         err(span, format!("no match arm matches {}", self.display(&v)))
     }
 
+    /// Lowers arms `k..` of a runtime `match` into a chain of `if` blocks; the
+    /// last reachable arm needs no test, because the match is exhaustive.
+    #[allow(clippy::too_many_arguments)]
+    fn rt_match_arm(&mut self, v: &Val, arms: &[MatchArm], k: usize, env: &Env, cx: &mut Cx, want: Option<Ty>, out: &mut RtMatch, span: Span) -> R<()> {
+        let Val::RtUnion(ty @ Ty::Union(uid), leaves) = v else { unreachable!() };
+        let (ty, uid) = (*ty, *uid);
+        let arm = &arms[k];
+        let pattern = match &arm.pattern {
+            Pattern::Variant { name, binding } => {
+                let idx = self.unions[uid as usize].variants.iter().position(|a| a.0 == name.name).unwrap();
+                Some((idx, binding.clone()))
+            }
+            _ => None,
+        };
+        let flat = self.flat_width(ty).is_some();
+        let cond = match pattern {
+            Some((idx, _)) if k + 1 < arms.len() => {
+                let code = self.item_of(leaves[0].clone(), cx, span)?.0;
+                Some(if flat {
+                    let (start, width) = self.flat_range(uid, idx);
+                    if width == 1 {
+                        Action::new("if_var", "=").with_args(vec![code, DfItem::Num(start.to_string())])
+                    } else {
+                        Action::new("if_var", "InRange").with_args(vec![code, DfItem::Num(start.to_string()), DfItem::Num((start + width - 1).to_string())])
+                    }
+                } else {
+                    Action::new("if_var", "=").with_args(vec![code, DfItem::Num(idx.to_string())])
+                })
+            }
+            _ => None,
+        };
+        if cond.is_some() {
+            cx.push();
+        }
+        let aenv = env.child();
+        if let Some((idx, Some(b))) = &pattern {
+            let payload = self.union_payload(v, *idx, cx, span)?;
+            aenv.define_at(&b.name, Binding::Val(payload), b.span);
+        }
+        let bv = self.expr(&arm.body, &aenv, cx, want.or(out.slots.as_ref().map(|s| s.1)))?;
+        let bv = if self.ty_of(&bv) == Ty::Str { self.coerce(bv, Ty::DfString, arm.body.span)? } else { bv };
+        match self.ty_of(&bv) {
+            Ty::Never => {}
+            Ty::Unit => {
+                if out.valued {
+                    return err(arm.body.span, "`match` arms disagree: this arm produces unit, an earlier one a value");
+                }
+                out.unit = true;
+            }
+            t => {
+                if out.unit {
+                    return err(arm.body.span, format!("`match` arms disagree: this arm produces `{}`, an earlier one unit", self.ty_name(t)));
+                }
+                out.valued = true;
+                match out.slots.clone() {
+                    Some((place, pty)) => {
+                        let bv = self.coerce(bv, pty, arm.body.span)?;
+                        self.assign_leaves(&place, bv, pty, cx, span)?;
+                    }
+                    None => {
+                        let place = self.make_vars(t, "match", cx, span, false)?;
+                        self.assign_leaves(&place, bv, t, cx, span)?;
+                        out.slots = Some((place, t));
+                    }
+                }
+            }
+        }
+        if let Some(cond) = cond {
+            let then = cx.pop();
+            cx.push();
+            self.rt_match_arm(v, arms, k + 1, env, cx, want, out, span)?;
+            let otherwise = cx.pop();
+            cx.emit(Op::If { cond, then, otherwise: (!otherwise.is_empty()).then_some(otherwise) });
+        }
+        Ok(())
+    }
+
+    /// The payload of alternative `idx` of a runtime union value, assuming it
+    /// is the active one.
+    fn union_payload(&mut self, v: &Val, idx: usize, cx: &mut Cx, span: Span) -> R<Val> {
+        let Val::RtUnion(ty @ Ty::Union(uid), leaves) = v else { unreachable!() };
+        let (ty, uid) = (*ty, *uid);
+        let p = self.unions[uid as usize].variants[idx].1.expect("payload alternative");
+        Ok(if self.flat_width(ty).is_some() {
+            let (start, _) = self.flat_range(uid, idx);
+            let code = self.item_of(leaves[0].clone(), cx, span)?.0;
+            let inner = if start == 0 {
+                code
+            } else {
+                let t = DfItem::line(cx.temp());
+                cx.action(set_var("-", vec![t.clone(), code, DfItem::Num(start.to_string())]));
+                t
+            };
+            Val::RtUnion(p, Rc::new(vec![Val::rt(Ty::DfNum, inner, false)]))
+        } else {
+            let before: usize = self.unions[uid as usize].variants[..idx].iter().filter_map(|a| a.1).map(|t| self.leaf_count(t)).sum();
+            let n = self.leaf_count(p);
+            self.rebuild(p, &mut leaves[1 + before..1 + before + n].iter().cloned())
+        })
+    }
+
+    /// `x?` (Question 097): the `Some` payload of an `Option`, or an early
+    /// return of `.None` from the enclosing function, which returns an `Option`.
+    fn try_expr(&mut self, x: &Expr, env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
+        let v = self.expr(x, env, cx, None)?;
+        let ty = self.ty_of(&v);
+        let is_option = |c: &Compiler, t: Ty| matches!(t, Ty::Union(u) if c.unions[u as usize].option);
+        if !is_option(self, ty) {
+            return err(x.span, format!("`?` needs an `Option(...)` value, found `{}`", self.ty_name(ty)));
+        }
+        let ret = cx.ret_ty;
+        if !is_option(self, ret) || matches!(cx.ret, RetKind::EventRoot) {
+            let d = Diag::error(span, format!("`?` returns `.None` from the enclosing function, so that function must return an `Option(...)`; it returns `{}`", self.ty_name(ret)))
+                .note("Question 097: `?` is allowed only in functions that return an optional");
+            return Err(Ctrl::Err(d));
+        }
+        if matches!(cx.ret, RetKind::Inline) {
+            return err(span, "`?` inside an `inline fn` is not supported yet (it returns early, like `return`)");
+        }
+        let alt = |c: &Compiler, t: Ty, name: &str| {
+            let Ty::Union(u) = t else { unreachable!() };
+            c.unions[u as usize].variants.iter().position(|a| a.0 == name).expect("Option alternative")
+        };
+        let none_ret = Val::Union(ret, alt(self, ret, "None"), None);
+        let (none_i, some_i) = (alt(self, ty, "None"), alt(self, ty, "Some"));
+        match v {
+            Val::Union(_, i, payload) => {
+                if i == none_i {
+                    self.emit_return(none_ret, cx, span)
+                } else {
+                    Ok(*payload.expect("Some payload"))
+                }
+            }
+            v @ Val::RtUnion(..) => {
+                if cx.comp {
+                    return err(x.span, "this value is only known at runtime, so `?` cannot test it during compilation");
+                }
+                let v = self.stabilize(v, cx);
+                let Val::RtUnion(_, leaves) = &v else { unreachable!() };
+                let code = self.item_of(leaves[0].clone(), cx, span)?.0;
+                let Ty::Union(uid) = ty else { unreachable!() };
+                let none_code = if self.flat_width(ty).is_some() { self.flat_range(uid, none_i).0 } else { none_i as u32 };
+                let cond = Action::new("if_var", "=").with_args(vec![code, DfItem::Num(none_code.to_string())]);
+                cx.push();
+                cx.rt_depth += 1;
+                let r = self.emit_return(none_ret, cx, span);
+                cx.rt_depth -= 1;
+                r?;
+                let then = cx.pop();
+                cx.emit(Op::If { cond, then, otherwise: None });
+                self.union_payload(&v, some_i, cx, span)
+            }
+            _ => unreachable!(),
+        }
+    }
+
     fn return_expr(&mut self, value: Option<&Expr>, env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
         let want = cx.ret_ty;
         let v = match value {
@@ -1922,6 +2290,12 @@ impl Compiler {
             }
             None => Val::Unit,
         };
+        self.emit_return(v, cx, span)
+    }
+
+    /// Leaves the function with `v` (already of the return type).
+    fn emit_return(&mut self, v: Val, cx: &mut Cx, span: Span) -> R<Val> {
+        let want = cx.ret_ty;
         match cx.ret {
             RetKind::Comp => Err(Ctrl::Return(v)),
             RetKind::Inline => err(span, "`return` inside an `inline fn` is not supported yet; use the body's final expression"),
@@ -2003,7 +2377,13 @@ impl Compiler {
             return self.call_qualified(base, tr, name, args, env, cx, span);
         }
         if let ExprKind::Field(base, name) = &callee.kind {
-            let recv = self.expr(base, env, cx, None)?;
+            let (recv, place) = match self.eval_place(base, env, cx)? {
+                Some(v) => (v, true),
+                None => (self.expr(base, env, cx, None)?, false),
+            };
+            if !matches!(recv, Val::Type(_)) && Self::is_collection(self.ty_of(&recv)) {
+                return self.call_collection_method(recv, base.span, place, name, args, env, cx, span);
+            }
             if let Some(Ty::Struct(sid)) = Some(self.ty_of(&recv)).filter(|_| !matches!(recv, Val::Type(_))) {
                 let is_field = self.structs[sid as usize].fields.iter().any(|f| f.0 == name.name);
                 if !is_field && name.name != COMPLETION_SENTINEL && !self.structs[sid as usize].is_file {
@@ -2011,7 +2391,7 @@ impl Compiler {
                     let found = self.witnesses_named(Ty::Struct(sid), &name.name)?;
                     if !found.is_empty() {
                         let inherent = self.structs[sid as usize].decls.contains_key(&name.name);
-                        return self.call_witness(recv, base.span, inherent, found, name, args, env, cx, span);
+                        return self.call_witness(recv, base.span, place, inherent, found, name, args, env, cx, span);
                     }
                 }
                 if !is_field && name.name != COMPLETION_SENTINEL
@@ -2021,7 +2401,7 @@ impl Compiler {
                 }
                 if !is_field && name.name != COMPLETION_SENTINEL
                     && let Val::Func(f) = self.struct_decl(sid, &name.name, name.span)? {
-                        return self.call(&f, Some((recv, base.span)), args, env, cx, span);
+                        return self.call(&f, Some((recv, base.span, place)), args, env, cx, span);
                     }
             }
             let f = self.member(recv, name)?;
@@ -2042,7 +2422,9 @@ impl Compiler {
         }
     }
 
-    fn call(&mut self, f: &Rc<FuncVal>, self_arg: Option<(Val, Span)>, args: &[Expr], env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
+    /// `self_arg` is a method's receiver: its value, its span, and whether it
+    /// is a mutable place (for `mut self`, Question 098).
+    fn call(&mut self, f: &Rc<FuncVal>, self_arg: Option<(Val, Span, bool)>, args: &[Expr], env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
         // Taken before the arguments are evaluated, so calls inside them are ordinary.
         let spawn = std::mem::take(&mut self.spawning);
         let decl = f.decl.clone();
@@ -2055,6 +2437,9 @@ impl Compiler {
         }
         let comp_call = decl.comp_only || cx.comp;
         let inline = !comp_call && decl.inline;
+        if decl.ret_mut && !inline {
+            return err(span, format!("`{}` returns `mut`, which only an `inline fn` called at runtime can (Question 100)", f.name()));
+        }
         if spawn && comp_call {
             return err(span, format!("`{}` runs during compilation, so it cannot run as a process", f.name()));
         }
@@ -2068,14 +2453,63 @@ impl Compiler {
         let fenv = f.env.child();
         let mut vals = Vec::new();
         let mut self_arg = self_arg;
+        // `mut` arguments: the variables they are, for the exclusivity check.
+        let mut borrowed: Vec<(Vec<String>, Span)> = Vec::new();
+        let mut read: Vec<(Val, Span)> = Vec::new();
         for (i, p) in decl.params.iter().enumerate() {
             let pty = self.eval_type(&p.ty, &fenv)?;
-            let (v, vspan) = if i == 0 && offset == 1 {
+            let (v, vspan, place) = if i == 0 && offset == 1 {
                 self_arg.take().unwrap()
             } else {
                 let a = &args[i - offset];
-                (self.expr(a, env, cx, Some(pty))?, a.span)
+                match (&a.kind, p.mutable) {
+                    (ExprKind::MutArg(inner), true) => {
+                        let Some(v) = self.eval_place(inner, env, cx)? else {
+                            return err(inner.span, "a `mut` argument must be a variable declared with `let mut`, one of its fields, a `mut` parameter, or a stored value (`handle[key]`) (Questions 098, 100)");
+                        };
+                        (v, inner.span, true)
+                    }
+                    (ExprKind::MutArg(_), false) => {
+                        return err(a.span, format!("parameter `{}` of `{}` is not `mut`; remove `mut` here", p.name.name, f.name()));
+                    }
+                    (_, true) => {
+                        let at = Span { hi: a.span.lo, ..a.span };
+                        return Err(Ctrl::Err(
+                            Diag::error(a.span, format!("`{}` may change its parameter `{}`; mark the argument `mut`", f.name(), p.name.name))
+                                .note("Question 098: a `mut` argument is marked at the call site")
+                                .fix("Mark the argument `mut`", at, "mut "),
+                        ));
+                    }
+                    _ => (self.expr(a, env, cx, Some(pty))?, a.span, false),
+                }
             };
+            if p.mutable {
+                if !place {
+                    return Err(Ctrl::Err(
+                        Diag::error(vspan, format!("`{}` takes `mut self`, so it needs a variable declared with `let mut`, one of its fields, or a `mut` parameter (Question 098)", f.name()))
+                            .note("a stored value is changed in place through its handle: `handle[key].method(...)`, not `handle.get(key)`, which is a copy (Question 100)"),
+                    ));
+                }
+                if comp_call {
+                    return err(vspan, format!("`{}` takes a `mut` parameter, which is not supported during compilation yet", f.name()));
+                }
+                if spawn {
+                    return err(vspan, format!("`{}` takes a `mut` parameter; a process cannot change its caller's variables", f.name()));
+                }
+                let vt = self.ty_of(&v);
+                if vt != pty {
+                    return err(vspan, format!("`mut` parameter `{}` has type `{}`, but this variable is `{}`", p.name.name, self.ty_name(pty), self.ty_name(vt)));
+                }
+                let mut names = Vec::new();
+                collections::var_names(&v, &mut names);
+                borrowed.push((names, vspan));
+                if inline {
+                    fenv.define_at(&p.name.name, Binding::RtMut { val: v.clone(), ty: pty }, p.name.span);
+                }
+                vals.push((v, pty, false));
+                continue;
+            }
+            read.push((v.clone(), vspan));
             let v = self.coerce(v, pty, vspan)?;
             if (p.comp || decl.comp_only) && v.is_runtime() && !v.is_constant_item() {
                 return err(vspan, format!("parameter `{}` of `{}` needs a value known at compile time", p.name.name, f.name()));
@@ -2083,6 +2517,20 @@ impl Compiler {
             let v = if inline { self.stabilize(v, cx) } else { v };
             fenv.define_at(&p.name.name, Binding::Val(v.clone()), p.name.span);
             vals.push((v, pty, p.comp));
+        }
+        // Question 098: while a call may change a variable, nothing else in
+        // the call refers to it.
+        for (k, (names, at)) in borrowed.iter().enumerate() {
+            let mut others: Vec<String> = borrowed[k + 1..].iter().flat_map(|b| b.0.clone()).collect();
+            for (v, _) in &read {
+                collections::var_names(v, &mut others);
+            }
+            if names.iter().any(|n| others.contains(n)) {
+                return Err(Ctrl::Err(
+                    Diag::error(*at, format!("this variable is passed to `{}` as `mut` and also used in another argument", f.name()))
+                        .note("Question 098: a `mut` parameter has exclusive access to its variable during the call; copy the value into a `let` first"),
+                ));
+            }
         }
         let ret_ty = match &decl.ret {
             Some(t) => self.eval_type(t, &fenv)?,
@@ -2112,10 +2560,16 @@ impl Compiler {
                     f.name(),
                     vals.iter().map(|(v, _, _)| self.display(v)).collect::<Vec<_>>().join(", ")
                 );
-                if let Val::Type(Ty::Struct(sid)) = &result
-                    && !self.structs[*sid as usize].named {
-                        self.structs[*sid as usize].name = label;
-                    }
+                if let Val::Type(Ty::Union(uid)) = &result
+                    && self.lang_option == Some(f.id())
+                {
+                    self.unions[*uid as usize].option = true;
+                }
+                match &result {
+                    Val::Type(Ty::Struct(sid)) if !self.structs[*sid as usize].named => self.structs[*sid as usize].name = label,
+                    Val::Type(Ty::Union(uid)) if !self.unions[*uid as usize].named => self.unions[*uid as usize].name = label,
+                    _ => {}
+                }
                 self.type_memo.insert(k, result.clone());
             }
             return Ok(result);
@@ -2129,7 +2583,12 @@ impl Compiler {
             cx.ret = RetKind::Inline;
             cx.ret_ty = ret_ty;
             cx.inline_depth += 1;
-            let result = self.block(&decl.body, &fenv, cx, Some(ret_ty)).map_err(|c| self.trace(c, f, span));
+            let result = if decl.ret_mut {
+                self.block_place(&decl.body, &fenv, cx, ret_ty)
+            } else {
+                self.block(&decl.body, &fenv, cx, Some(ret_ty))
+            }
+            .map_err(|c| self.trace(c, f, span));
             cx.inline_depth -= 1;
             (cx.loop_depth, cx.ret, cx.ret_ty) = saved;
             let v = result?;
@@ -2334,7 +2793,7 @@ impl Compiler {
             "var" => {
                 arity(3)?;
                 let ty = self.eval_type(&args[0], env)?;
-                let is_struct = matches!(ty, Ty::Struct(_));
+                let is_struct = matches!(ty, Ty::Struct(_) | Ty::Union(_));
                 if !is_struct && (ty.df_kind().is_none() || ty == Ty::Bool) {
                     return err(args[0].span, format!("`{}` cannot be stored in a single DiamondFire variable", self.ty_name(ty)));
                 }
@@ -2352,7 +2811,8 @@ impl Compiler {
                 };
                 if is_struct {
                     // A struct is one variable per field: `<name>.<field>`, like
-                    // function parameters.
+                    // function parameters; a union is one (flat) or a tag and
+                    // its payloads.
                     let leaves = self.leaf_types_at(ty, args[0].span)?;
                     let paths = self.leaf_paths(ty, &var_name);
                     let vals: Vec<Val> = leaves
@@ -2368,6 +2828,24 @@ impl Compiler {
             "lang" => {
                 arity(2)?;
                 let which = self.comp_str(&args[0], env, "an operator trait name")?;
+                if matches!(which.as_str(), "DfList" | "DfDict") {
+                    let Val::Func(f) = self.expr(&args[1], env, &mut Cx::comp(), None)? else {
+                        return err(args[1].span, format!("`@lang(\"{which}\", ...)` marks the type function that makes the collection's methods"));
+                    };
+                    if which.as_str() == "DfList" {
+                        self.lang_list = Some(f.clone());
+                    } else {
+                        self.lang_dict = Some(f.clone());
+                    }
+                    return Ok(Val::Func(f));
+                }
+                if which.as_str() == "Option" {
+                    let Val::Func(f) = self.expr(&args[1], env, &mut Cx::comp(), None)? else {
+                        return err(args[1].span, "`@lang(\"Option\", ...)` marks the type function that makes optional types");
+                    };
+                    self.lang_option = Some(f.id());
+                    return Ok(Val::Func(f));
+                }
                 let Some(&lang) = traits::LANG_TRAITS.iter().find(|n| **n == which.as_str()) else {
                     return err(args[0].span, format!("`{which}` is not an operator trait; expected one of {}", traits::LANG_TRAITS.join(", ")));
                 };
@@ -2494,6 +2972,25 @@ impl Compiler {
                 }
                 Ok(Val::rt(Ty::DfItem, DfItem::Item(format!("{{count:{count},id:\"{id}\"}}")), false))
             }
+            // A value's stored form in a collection, and back (Question 085).
+            "elem_ty" => {
+                arity(1)?;
+                let ty = self.eval_type(&args[0], env)?;
+                Ok(Val::Type(self.elem_ty(ty, args[0].span)?))
+            }
+            "elem" => {
+                arity(2)?;
+                let ty = self.eval_type(&args[0], env)?;
+                let v = self.expr(&args[1], env, cx, Some(ty))?;
+                let v = self.coerce(v, ty, args[1].span)?;
+                self.elem_encode(v, ty, cx, span)
+            }
+            "unelem" => {
+                arity(2)?;
+                let ty = self.eval_type(&args[0], env)?;
+                let raw = self.expr(&args[1], env, cx, None)?;
+                self.elem_decode(raw, ty, cx, span)
+            }
             "reinterpret" => {
                 arity(2)?;
                 let ty = self.eval_type(&args[0], env)?;
@@ -2539,6 +3036,21 @@ impl Compiler {
                 let elem = self.eval_type(&args[0], env)?;
                 Ok(Val::Type(self.list_ty(elem)))
             }
+            "DfDict" => {
+                if args.len() != 2 {
+                    return err(span, "`DfDict` takes a key type and a value type");
+                }
+                let key = self.eval_type(&args[0], env)?;
+                let value = self.eval_type(&args[1], env)?;
+                if key != Ty::DfString {
+                    return err(args[0].span, format!("dictionary keys must be `DfString`, found `{}`", self.ty_name(key)))
+                        .map_err(|c| match c {
+                            Ctrl::Err(d) => Ctrl::Err(d.note("DiamondFire dictionaries are keyed by text (Question 085)")),
+                            c => c,
+                        });
+                }
+                Ok(Val::Type(self.dict_ty(key, value)))
+            }
             "variant" => {
                 let Val::Union(ty, idx, _) = recv else { unreachable!() };
                 if args.len() != 1 {
@@ -2565,6 +3077,9 @@ impl Compiler {
                     for p in &f.decl.params {
                         if p.comp {
                             return err(p.name.span, "an exported function cannot have `comp` parameters");
+                        }
+                        if p.mutable {
+                            return err(p.name.span, "an exported function cannot have `mut` parameters yet");
                         }
                         tys.push(self.eval_type(&p.ty, &fenv)?);
                     }
@@ -2953,6 +3468,18 @@ impl Compiler {
             let leaves = self.leaf_types_at(*ty, p.ty.span).map_err(|c| stray_diag(c, p.ty.span))?;
             let paths = self.leaf_paths(*ty, &p.name.name);
             let mut vals = Vec::new();
+            // A `mut` parameter is a variable parameter: the caller's own
+            // variable for the duration of the call (Question 098).
+            if p.mutable {
+                for (leaf, path) in leaves.into_iter().zip(paths) {
+                    cx.names.insert(path.clone());
+                    header.push(DfItem::Param { name: path.clone(), ty: "var", optional: false });
+                    vals.push(Val::rt(leaf, DfItem::line(path), false));
+                }
+                let v = self.rebuild(*ty, &mut vals.into_iter());
+                fenv.define_at(&p.name.name, Binding::RtMut { val: v, ty: *ty }, p.name.span);
+                continue;
+            }
             for (leaf, path) in leaves.into_iter().zip(paths) {
                 cx.names.insert(path.clone());
                 let param = if spec.process { format!("~in.{path}") } else { path.clone() };
@@ -3030,6 +3557,9 @@ fn contains_return(b: &Block) -> bool {
             ExprKind::Fn(_) | ExprKind::StructType(_) | ExprKind::UnionType(_) | ExprKind::TraitType(_) => false,
             ExprKind::Field(x, _) | ExprKind::Unary(_, x) => expr(x),
             ExprKind::QualField(x, _, _) => expr(x),
+            // `?` returns early, but the function's final value still applies.
+            ExprKind::Try(x) | ExprKind::MutArg(x) => expr(x),
+            ExprKind::Index(x, i) => expr(x) || expr(i),
             ExprKind::Call(f, args) => expr(f) || args.iter().any(expr),
             ExprKind::StructLit(p, fields) => expr(p) || fields.iter().any(|(_, v)| expr(v)),
             ExprKind::Variant(_, p) => p.as_deref().is_some_and(expr),
@@ -3081,6 +3611,8 @@ fn mark_volatile(v: Val) -> Val {
     match v {
         Val::Rt(t, Opd::Item { item, .. }) => Val::rt(t, item, true),
         Val::Struct(t, fields) => Val::Struct(t, Rc::new(fields.iter().cloned().map(mark_volatile).collect())),
+        Val::RtUnion(t, leaves) => Val::RtUnion(t, Rc::new(leaves.iter().cloned().map(mark_volatile).collect())),
+        Val::Union(t, i, Some(p)) => Val::Union(t, i, Some(Box::new(mark_volatile(*p)))),
         other => other,
     }
 }

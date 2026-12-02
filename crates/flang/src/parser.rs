@@ -185,14 +185,37 @@ impl Parser {
             }
             self.expect(Tok::RParen, "`)`")?;
         }
+        let mut supers = Vec::new();
+        if self.eat(&Tok::Colon) {
+            loop {
+                supers.push(self.postfix(true)?);
+                if !self.eat(&Tok::Plus) {
+                    break;
+                }
+            }
+        }
         self.expect(Tok::LBrace, "`{`")?;
         let mut members = Vec::new();
+        let mut assoc = Vec::new();
         while !self.is(&Tok::RBrace) {
+            if self.eat(&Tok::Comp) {
+                // `comp Out: type = Default;`
+                let name = self.ident()?;
+                self.expect(Tok::Colon, "`: type` (an associated type)")?;
+                let ty = self.expr_no_struct()?;
+                if !matches!(&ty.kind, ExprKind::Ident(n) if n == "type") {
+                    return Err(Diag::error(ty.span, "a trait's `comp` member is an associated type: write `comp Name: type;`"));
+                }
+                let default = if self.eat(&Tok::Eq) { Some(self.expr_no_struct()?) } else { None };
+                self.expect(Tok::Semi, "`;`")?;
+                assoc.push((name, default));
+                continue;
+            }
             let mstart = self.span();
             let inline = self.eat(&Tok::Inline);
             self.expect(Tok::Fn, "`fn` (a trait declares functions)")?;
             let name = self.ident()?;
-            let (params, ret) = self.fn_sig()?;
+            let (params, ret, ret_mut) = self.fn_sig()?;
             let (body, has_default) = if self.eat(&Tok::Semi) {
                 (Block { stmts: Vec::new(), tail: None, span: self.prev_span() }, false)
             } else {
@@ -205,36 +228,43 @@ impl Parser {
                 body,
                 comp_only: false,
                 inline,
+                ret_mut,
                 span: mstart.to(self.prev_span()),
             };
             members.push(TraitMember { name, decl: Rc::new(decl), has_default });
         }
         self.expect(Tok::RBrace, "`}`")?;
-        Ok(TraitDecl { params, members, span: start.to(self.prev_span()) })
+        Ok(TraitDecl { params, supers, assoc, members, span: start.to(self.prev_span()) })
     }
 
     fn fn_rest(&mut self, name: Option<String>, comp_only: bool, inline: bool, start: Span) -> DResult<FnDecl> {
-        let (params, ret) = self.fn_sig()?;
+        let (params, ret, ret_mut) = self.fn_sig()?;
         let body = self.block()?;
-        Ok(FnDecl { name, params, ret, body, comp_only, inline, span: start.to(self.prev_span()) })
+        Ok(FnDecl { name, params, ret, body, comp_only, inline, ret_mut, span: start.to(self.prev_span()) })
     }
 
-    fn fn_sig(&mut self) -> DResult<(Vec<Param>, Option<Expr>)> {
+    fn fn_sig(&mut self) -> DResult<(Vec<Param>, Option<Expr>, bool)> {
         self.expect(Tok::LParen, "`(`")?;
         let mut params = Vec::new();
         while !self.is(&Tok::RParen) {
             let comp = self.eat(&Tok::Comp);
+            let mutable = self.eat(&Tok::Mut);
             let name = self.ident()?;
             self.expect(Tok::Colon, "`:` and a parameter type")?;
             let ty = self.expr_no_struct()?;
-            params.push(Param { name, ty, comp });
+            params.push(Param { name, ty, comp, mutable });
             if !self.eat(&Tok::Comma) {
                 break;
             }
         }
         self.expect(Tok::RParen, "`)`")?;
-        let ret = if self.eat(&Tok::Arrow) { Some(self.expr_no_struct()?) } else { None };
-        Ok((params, ret))
+        let (ret, ret_mut) = if self.eat(&Tok::Arrow) {
+            let ret_mut = self.eat(&Tok::Mut);
+            (Some(self.expr_no_struct()?), ret_mut)
+        } else {
+            (None, false)
+        };
+        Ok((params, ret, ret_mut))
     }
 
     // ---- blocks and statements --------------------------------------
@@ -367,6 +397,16 @@ impl Parser {
                 let field = self.ident()?;
                 let span = expr.span.to(field.span);
                 expr = Expr { kind: ExprKind::Field(Box::new(expr), field), span };
+            } else if self.is(&Tok::Question) {
+                self.bump();
+                let span = expr.span.to(self.prev_span());
+                expr = Expr { kind: ExprKind::Try(Box::new(expr)), span };
+            } else if self.is(&Tok::LBracket) {
+                self.bump();
+                let index = self.expr()?;
+                self.expect(Tok::RBracket, "`]`")?;
+                let span = expr.span.to(self.prev_span());
+                expr = Expr { kind: ExprKind::Index(Box::new(expr), Box::new(index)), span };
             } else if self.is(&Tok::LParen) {
                 let args = self.call_args()?;
                 let span = expr.span.to(self.prev_span());
@@ -405,7 +445,14 @@ impl Parser {
         self.expect(Tok::LParen, "`(`")?;
         let mut args = Vec::new();
         while !self.is(&Tok::RParen) {
-            args.push(self.expr()?);
+            if self.is(&Tok::Mut) {
+                let start = self.bump().1;
+                let place = self.expr()?;
+                let span = start.to(place.span);
+                args.push(Expr { kind: ExprKind::MutArg(Box::new(place)), span });
+            } else {
+                args.push(self.expr()?);
+            }
             if !self.eat(&Tok::Comma) {
                 break;
             }
@@ -836,6 +883,7 @@ fn clone_fn(decl: &FnDecl) -> FnDecl {
         body: decl.body.clone(),
         comp_only: decl.comp_only,
         inline: decl.inline,
+        ret_mut: decl.ret_mut,
         span: decl.span,
     }
 }

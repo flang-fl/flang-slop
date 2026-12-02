@@ -6,7 +6,7 @@ fn on_right_click(e: df.RightClick) {
     let player = e.player();
     let gain = calculate_money_gain(player);
     money.add(player, gain);
-    player.action_bar("You now have {money.get(player)} Moneys!")
+    player.action_bar("You now have {money.get(player)} Moneys!");
 }
 fn on_left_click(e: df.LeftClick) {
     let player = e.player();

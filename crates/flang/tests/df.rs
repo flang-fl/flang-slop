@@ -434,7 +434,7 @@ const V2: &str = "comp V2 = struct {
     y: DfNum,
     impl df.Add { fn add(self: Self, o: Self) -> Self { V2 { x = self.x + o.x, y = self.y + o.y } } }
     impl df.Mul(DfNum) { inline fn mul(self: Self, k: DfNum) -> Self { V2 { x = self.x * k, y = self.y * k } } }
-    impl df.PartialEq { inline fn eq(self: Self, o: Self) -> bool { self.x == o.x && self.y == o.y } }
+    impl df.Equality { inline fn eq(self: Self, o: Self) -> bool { self.x == o.x && self.y == o.y } }
 };";
 
 #[test]
@@ -473,7 +473,7 @@ fn trait_implementation_errors() {
     let e = use_op(V2, "a * a");
     assert!(e.contains("does not implement `df.Mul`"), "{e}");
     let e = use_op(V2, "a < a");
-    assert!(e.contains("does not implement `df.PartialOrd`"), "{e}");
+    assert!(e.contains("does not implement `df.Order`"), "{e}");
     let e = use_op(V2, "2 * a");
     assert!(e.contains("impl df.Mul(V2) for DfNum"), "{e}");
     // Question 032: an inherent member and a witness with the same name.
@@ -494,4 +494,183 @@ fn std_library_analyzes_cleanly_as_an_open_file() {
     let a = flang::analyze(&path, Default::default(), None);
     let errors: Vec<_> = a.diags.iter().map(|d| d.render(&a.compiler.sources)).collect();
     assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+#[test]
+fn runtime_unions_lower_to_numbers() {
+    let src = "comp Ord3 = union { Less, Equal, Greater };
+        comp Opt = comp fn(T: type) -> type { union { None, Some: T } };
+        comp HitInfo = struct { dmg: DfNum, crit: bool };
+        comp Shot = union { Miss, Hit: HitInfo };
+        comp Fighter = struct { hp: DfNum, last: Opt(Ord3) };
+        comp best = df.PerPlayer(Opt(Ord3)) { name = \"best\", saved = false };
+        fn cmp3(a: DfNum, b: DfNum) -> Ord3 { if a < b { .Less } else if a == b { .Equal } else { .Greater } }
+        inline fn worse(o: Ord3) -> bool { match o { .Less => true, _ => false } }
+        fn shoot(x: DfNum) -> Shot { if x > 1 { Shot.Hit(HitInfo { dmg = x, crit = x > 5 }) } else { .Miss } }
+        fn h(e: df.Join) {
+            let x = df.random(1, 10);
+            let mut f = Fighter { hp = 20, last = .None };
+            f.last = .Some(cmp3(x, 5));
+            best.set(e.player(), f.last);
+            if worse(cmp3(x, 3)) { e.player().send(\"worse\"); }
+            let text: DfString = match best.get(e.player()) { .Some(o) => match o { .Less => \"<\", .Equal => \"=\", .Greater => \">\" }, .None => \"?\" };
+            match shoot(x) { .Hit(s) => { f.hp -= s.dmg; }, .Miss => {} }
+            e.player().send(\"{text} {f.hp}\");
+        }";
+    let lines = handler(src).unwrap();
+    let text: String = lines.iter().map(pretty).collect();
+    // `Opt(Ord3)` is one number: `Some(o)` is `o + 1`, and storage is one variable.
+    assert!(text.contains("InRange") || text.contains("\"-\""), "{text}");
+    assert!(text.contains("best"), "{text}");
+    // An unsupported payload is reported at the type.
+    let e = handler("comp U = union { No, At: DfLocation };
+        fn f(x: DfNum) -> U { if x > 1 { .No } else { U.At(df.loc(x, 1, 1)) } }
+        fn h(e: df.Join) { _ = f(df.random(1, 2)); }").unwrap_err();
+    assert!(e.contains("not supported yet"), "{e}");
+}
+
+#[test]
+fn associated_types_required_traits_and_the_orphan_rule() {
+    // Question 093: `Out` is fixed by each implementation; `2 * v` returns a V2.
+    let lines = handler(&format!(
+        "{V2}
+        impl df.Mul(V2) for DfNum {{ comp Out = V2; inline fn mul(self: DfNum, v: V2) -> V2 {{ v * self }} }}
+        comp Rank = struct {{
+            n: DfNum,
+            impl df.Equality {{ inline fn eq(self: Self, o: Self) -> bool {{ self.n == o.n }} }}
+            impl df.TotalEquality {{}}
+            impl df.Order {{ inline fn compare(self: Self, o: Self) -> df.Option(df.Ordering) {{ .Some(df.ordering(self.n - o.n)) }} }}
+            impl df.TotalOrder {{ inline fn total_compare(self: Self, o: Self) -> df.Ordering {{ df.ordering(self.n - o.n) }} }}
+        }};
+        fn h(e: df.Join) {{
+            let a = V2 {{ x = df.random(1, 2), y = 1 }};
+            let b = 2 * a;
+            let r = Rank {{ n = b.x }};
+            let three = Rank {{ n = 3 }};
+            let four = Rank {{ n = 4 }};
+            if r < three && r != four {{ e.player().send(\"{{b.y}}\"); }}
+        }}"
+    ))
+    .unwrap();
+    assert!(!lines.is_empty());
+    // The witness's result must be the associated type.
+    let e = handler(&format!("{V2}
+        impl df.Mul(V2) for DfNum {{ comp Out = DfNum; inline fn mul(self: DfNum, v: V2) -> V2 {{ v }} }}
+        fn h(e: df.Join) {{ let v = V2 {{ x = 1, y = 2 }}; let t = 2 * v; }}")).unwrap_err();
+    assert!(e.contains("must return `DfNum` to match the trait"), "{e}");
+    // Question 094: a total order requires total equality and the partial order.
+    let e = handler("comp R = struct { n: DfNum, impl df.TotalOrder { inline fn total_compare(self: Self, o: Self) -> df.Ordering { df.ordering(self.n - o.n) } } };
+        fn h(e: df.Join) { let r = R { n = 1 }; _ = r.total_compare(r); }").unwrap_err();
+    assert!(e.contains("which requires `TotalEquality`"), "{e}");
+    // Question 095: neither `df.Mul` nor `DfNum` is declared in this file.
+    let e = handler("impl df.Mul(DfString) for DfNum { comp Out = DfString; inline fn mul(self: DfNum, s: DfString) -> DfString { s } }
+        fn h(e: df.Join) {}").unwrap_err();
+    assert!(e.contains("must be implemented in the file that declares `Mul`, `DfNum` or one of the trait's argument types"), "{e}");
+}
+
+#[test]
+fn question_mark_returns_none_early() {
+    let lines = handler(
+        "fn half(x: DfNum) -> df.Option(DfNum) { if x % 2 == 0 { .Some(x / 2) } else { .None } }
+        fn quarter(x: DfNum) -> df.Option(DfNum) { .Some(half(half(x)?)?) }
+        fn h(e: df.Join) { match quarter(df.random(1, 8)) { .Some(v) => e.player().send(\"{v}\"), .None => {} } }",
+    )
+    .unwrap();
+    let text: String = lines.iter().map(pretty).collect();
+    assert_eq!(text.matches("control \"Return\"").count(), 2, "{text}");
+    // Only on an `Option`.
+    let e = handler("fn f(x: DfNum) -> df.Option(DfNum) { .Some(x?) }\nfn h(e: df.Join) { _ = f(1); }").unwrap_err();
+    assert!(e.contains("`?` needs an `Option(...)` value, found `DfNum`"), "{e}");
+    // A user union that looks like `Option` is not one (Question 097: the std's union).
+    let e = handler("comp Maybe = union { None, Some: DfNum };
+        fn f(x: Maybe) -> df.Option(DfNum) { .Some(x?) }\nfn h(e: df.Join) { _ = f(.None); }").unwrap_err();
+    assert!(e.contains("`?` needs an `Option(...)` value, found `Maybe`"), "{e}");
+    // Only where the function returns an `Option`.
+    let e = handler("fn half(x: DfNum) -> df.Option(DfNum) { .Some(x) }
+        fn f(x: DfNum) -> DfNum { half(x)? }\nfn h(e: df.Join) { _ = f(1); }").unwrap_err();
+    assert!(e.contains("must return an `Option(...)`; it returns `DfNum`"), "{e}");
+    let e = handler("fn half(x: DfNum) -> df.Option(DfNum) { .Some(x) }
+        fn h(e: df.Join) { let v = half(df.random(1, 2))?; }").unwrap_err();
+    assert!(e.contains("must return an `Option(...)`"), "{e}");
+}
+
+#[test]
+fn lists_and_dictionaries() {
+    let lines = handler(
+        "comp Upgrade = struct { name: DfString, cost: DfNum };
+        fn add_gear(mut gear: DfList(DfString), item: DfString) { gear.push(item); }
+        fn h(e: df.Join) {
+            let mut gear = df.list(DfString);
+            add_gear(mut gear, \"sword\");
+            gear[0] = \"axe\";
+            let mut ups = df.list(Upgrade);
+            ups.push(Upgrade { name = \"speed\", cost = 10 });
+            let mut levels = df.dict(DfString, DfNum);
+            levels[\"speed\"] += 1;
+            for u in ups { e.player().send(\"{u.name} {gear[0]} {levels[u.name]}\"); }
+        }",
+    )
+    .unwrap();
+    let text: String = lines.iter().map(pretty).collect();
+    // A `mut` parameter is a variable parameter; the call passes the variable.
+    assert!(text.contains("param gear: var"), "{text}");
+    assert!(text.contains("call_func \"add_gear\" ($gear, \"sword\")"), "{text}");
+    // 0-based in flang, 1-based on DiamondFire; constant indices fold.
+    assert!(text.contains("SetListValue\" ($gear, 1, \"axe\")"), "{text}");
+    // A struct element is a dictionary of its fields (Question 085).
+    assert!(text.contains("SetDictValue\" ($~") && text.contains("\"name\", \"speed\")"), "{text}");
+    assert!(text.contains("GetDictValue"), "{text}");
+    // Reading through a method does not copy the list.
+    assert!(!text.contains("= ($~1, $gear)") && !text.contains("\"=\" ($~2, $gear)"), "{text}");
+
+    let e = handler("fn h(e: df.Join) { let xs = df.list(DfNum); xs.push(1); }").unwrap_err();
+    assert!(e.contains("takes `mut self`, so it needs a variable declared with `let mut`"), "{e}");
+    let e = handler("fn f(mut xs: DfList(DfNum)) { xs.push(1); }\nfn h(e: df.Join) { let mut xs = df.list(DfNum); f(xs); }").unwrap_err();
+    assert!(e.contains("mark the argument `mut`"), "{e}");
+    let e = handler("fn f(xs: DfList(DfNum)) {}\nfn h(e: df.Join) { let mut xs = df.list(DfNum); f(mut xs); }").unwrap_err();
+    assert!(e.contains("is not `mut`; remove `mut` here"), "{e}");
+    // Question 098: exclusive access during the call.
+    let e = handler(
+        "fn f(mut a: DfList(DfNum), b: DfList(DfNum)) { a.push(b[0]); }\nfn h(e: df.Join) { let mut xs = df.list(DfNum); f(mut xs, xs); }",
+    )
+    .unwrap_err();
+    assert!(e.contains("passed to `f` as `mut` and also used in another argument"), "{e}");
+    let e = handler("fn h(e: df.Join) { let d = df.dict(DfNum, DfNum); }").unwrap_err();
+    assert!(e.contains("dictionary keys must be `DfString`"), "{e}");
+    let e = handler("fn h(e: df.Join) { let x: DfNum = 3; _ = x[0]; }").unwrap_err();
+    assert!(e.contains("cannot be indexed"), "{e}");
+}
+
+#[test]
+fn stored_values_are_places() {
+    let lines = handler(
+        "comp Profile = struct { gear: DfList(DfString), levels: DfDict(DfString, DfNum) };
+        comp profiles = df.PerPlayer(Profile) { name = \"profile\", saved = true };
+        comp coins = df.PerPlayer(DfNum) { name = \"coins\", saved = true };
+        fn add_gear(mut gear: DfList(DfString), item: DfString) { gear.push(item); }
+        fn h(e: df.Join) {
+            let p = e.player();
+            profiles[p].gear.push(\"sword\");
+            add_gear(mut profiles[p].gear, \"shield\");
+            profiles[p].levels[\"speed\"] += 1;
+            coins[p] += 5;
+        }",
+    )
+    .unwrap();
+    let text: String = lines.iter().map(pretty).collect();
+    // Each change is one action on the saved variable itself (Question 100).
+    assert!(text.contains("AppendValue\" (saved:%var(~1)/profile.gear, \"sword\")"), "{text}");
+    assert!(text.contains("call_func \"add_gear\" (saved:%var(~1)/profile.gear, \"shield\")"), "{text}");
+    assert!(text.contains("SetDictValue\" (saved:%var(~1)/profile.levels, \"speed\""), "{text}");
+    assert!(text.contains("\"+=\" (saved:%var(~1)/coins, 5)"), "{text}");
+
+    let e = handler(
+        "comp coins = df.PerPlayer(DfList(DfNum)) { name = \"c\", saved = true };\nfn h(e: df.Join) { coins.get(e.player()).push(1); }",
+    )
+    .unwrap_err();
+    assert!(e.contains("`handle[key].method(...)`, not `handle.get(key)`"), "{e}");
+    let e = handler("fn f(x: DfNum) -> mut DfNum { x }\nfn h(e: df.Join) { _ = f(1); }").unwrap_err();
+    assert!(e.contains("only an `inline fn` called at runtime can"), "{e}");
+    let e = handler("inline fn f(x: DfNum) -> mut DfNum { x + 1 }\nfn h(e: df.Join) { _ = f(1); }").unwrap_err();
+    assert!(e.contains("must end with a place"), "{e}");
 }

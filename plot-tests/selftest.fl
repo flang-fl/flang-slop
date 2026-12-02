@@ -186,6 +186,26 @@ fn auto_big() {
     check("big compare negatives", df.big(rt(-5)) < df.big(rt(-2)));
 }
 
+fn ord_text(o: df.Ordering) -> DfString {
+    let t: DfString = match o { .Less => "Less", .Equal => "Equal", .Greater => "Greater" };
+    t
+}
+// Question 092: a partial comparison is `.None` when unordered.
+fn opt_ord_text(o: df.Option(df.Ordering)) -> DfString {
+    let t: DfString = match o { .Some(c) => ord_text(c), .None => "None" };
+    t
+}
+
+// Three-way comparisons: `compare` gives an optional Ordering (`.None` when
+// unordered), `total_compare` an Ordering (Questions 091, 092, 097).
+fn auto_compare() {
+    let nan = df.f64(rt(0)) / df.f64(rt(0));
+    check_text("big total_compare", ord_text(df.big(rt(2)).(df.TotalOrder).total_compare(df.big(rt(3)))), "Less");
+    check_text("big compare", opt_ord_text(df.big(rt(3)).(df.Order(df.Big)).compare(df.big(rt(3)))), "Equal");
+    check_text("f64 compare with NaN is None", opt_ord_text(nan.compare(df.f64(rt(1)))), "None");
+    check_text("f64 compare", opt_ord_text(df.f64(rt(1)).compare(df.f64(rt(2)))), "Less");
+}
+
 // Operators through std traits (Questions 084, 088, 090).
 fn auto_big_ops() {
     // Operators with a DfNum on either side (Question 090).
@@ -199,7 +219,6 @@ fn auto_big_ops() {
     check_big("big compound assignment", acc, 100500, 3);
     check("big compared with a DfNum", df.big_sci(1, rt(20)) >= 1000 && df.big(rt(5)) == 5 && df.big(rt(5)) != 6);
     check("big <= and >= on equal values", df.big(rt(5)) <= df.big(rt(5)) && df.big(rt(5)) >= df.big(rt(5)));
-    check_num("big ordering by Ord.cmp", df.big(rt(2)).(df.Ord).cmp(df.big(rt(3))), -1);
     check_num("big to_num", df.big_sci(1.5, rt(3)).to_num(), 1500);
     check_text("big display, small", df.big(rt(123456)).display(), "123456");
     check_text("big display, large", df.big_sci(1.23456, rt(57)).display(), "1.234e57");
@@ -247,8 +266,110 @@ fn auto_text() {
 }
 
 comp score = df.Game(DfNum) { name = "selftest.score" };
+// Runtime unions (Questions 045, 049, 092, 097): a union without payloads,
+// or one whose payloads are such unions, is one number; others are a tag
+// plus payload variables.
+comp Ord3 = union { Less, Equal, Greater };
+comp Opt = comp fn(T: type) -> type { union { None, Some: T } };
+comp Hit = union { Miss, Damage: DfNum, Heal: DfNum };
+comp last_cmp = df.PerPlayer(Opt(Ord3)) { name = "selftest.last_cmp", saved = false };
+
+fn cmp3(a: DfNum, b: DfNum) -> Ord3 { if a < b { .Less } else if a == b { .Equal } else { .Greater } }
+// None when either side is 99 ("unordered").
+fn pcmp3(a: DfNum, b: DfNum) -> Opt(Ord3) { if a == 99 || b == 99 { .None } else { .Some(cmp3(a, b)) } }
+fn cmp_text(o: Opt(Ord3)) -> DfString {
+    let t: DfString = match o { .None => "none", .Some(c) => match c { .Less => "less", .Equal => "equal", .Greater => "greater" } };
+    t
+}
+fn hit(x: DfNum) -> Hit { if x < 0 { .Damage(0 - x) } else if x > 0 { .Heal(x) } else { .Miss } }
+fn apply_hit(hp: DfNum, h: Hit) -> DfNum {
+    let mut r = hp;
+    match h { .Damage(d) => { r -= d; }, .Heal(v) => { r += v; }, .Miss => {} }
+    r
+}
+
+// `?` (Question 097): the payload, or return `.None` at once.
+fn half(x: DfNum) -> df.Option(DfNum) { if x % 2 == 0 { .Some(x / 2) } else { .None } }
+fn quarter(x: DfNum) -> df.Option(DfNum) { .Some(half(half(x)?)?) }
+fn opt_num(o: df.Option(DfNum)) -> DfNum { match o { .Some(v) => v, .None => -1 } }
+
+fn auto_unions(p: df.Player) {
+    check_text("union: less", cmp_text(pcmp3(rt(1), rt(2))), "less");
+    check_text("union: equal", cmp_text(pcmp3(rt(2), rt(2))), "equal");
+    check_text("union: greater", cmp_text(pcmp3(rt(3), rt(2))), "greater");
+    check_text("union: none", cmp_text(pcmp3(rt(99), rt(2))), "none");
+    check_num("union payload: damage", apply_hit(100, hit(rt(-30))), 70);
+    check_num("union payload: heal", apply_hit(100, hit(rt(25))), 125);
+    check_num("union payload: miss", apply_hit(100, hit(rt(0))), 100);
+    check_num("? passes Some on", opt_num(quarter(rt(12))), 3);
+    check_num("? returns None early", opt_num(quarter(rt(6))), -1);
+    last_cmp.set(p, pcmp3(rt(5), rt(4)));
+    check_text("union in a per-player variable", cmp_text(last_cmp.get(p)), "greater");
+}
+
 comp bank = df.PerPlayer(df.Big) { name = "selftest.bank", saved = false };
 comp coins = df.PerPlayer(DfNum) { name = "selftest.coins", saved = false };
+
+// Lists and dictionaries (Questions 085, 098, 099): 0-based indices, `mut`
+// parameters, structs stored as dictionaries.
+comp Gear = struct { name: DfString, power: DfNum };
+fn add_twice(mut xs: DfList(DfNum), x: DfNum) {
+    xs.push(x);
+    xs.push(x);
+}
+fn auto_lists() {
+    let mut xs = df.list(DfNum);
+    xs.push(rt(10));
+    xs.push(rt(20));
+    xs.insert(0, rt(5));
+    check_num("list insert at 0, index 0", xs[0], 5);
+    check_num("list index 2", xs[2], 20);
+    xs[1] += 1;
+    check_num("list xs[1] += 1", xs[1], 11);
+    add_twice(mut xs, rt(7));
+    check_num("mut parameter pushes to the caller's list", xs.len(), 5);
+    check_num("list get past the end is None", match xs.get(rt(9)) { .Some(v) => v, .None => -1 }, -1);
+    check_num("list pop", match xs.pop() { .Some(v) => v, .None => -1 }, 7);
+    check_num("list remove(0)", xs.remove(0), 5);
+    check("list contains", xs.contains(rt(20)) && !xs.contains(rt(99)));
+    check_num("list index_of", match xs.index_of(rt(7)) { .Some(i) => i, .None => -1 }, 2);
+    let copy = xs;
+    xs.clear();
+    check_num("a list copy is unchanged by clear", copy.len() * 10 + xs.len(), 30);
+    let mut sum: DfNum = 0;
+    for x in copy { sum += x; }
+    check_num("for over a list", sum, 38);
+}
+fn auto_dicts() {
+    let mut gear = df.list(Gear);
+    gear.push(Gear { name = "sword", power = rt(3) });
+    gear.push(Gear { name = "axe", power = rt(5) });
+    let mut best: DfString = "";
+    let mut top: DfNum = 0;
+    for g in gear {
+        if g.power > top {
+            top = g.power;
+            best = g.name;
+        }
+    }
+    check_text("list of structs", best, "axe");
+    gear[0] = Gear { name = "bow", power = rt(1) };
+    check_text("struct element replaced", gear[0].name, "bow");
+
+    let mut levels = df.dict(DfString, DfNum);
+    levels["speed"] = rt(2);
+    levels["power"] = rt(4);
+    levels["speed"] += 1;
+    check_num("dict index", levels["speed"], 3);
+    check_num("dict len", levels.len(), 2);
+    check("dict contains_key", levels.contains_key("power") && !levels.contains_key("luck"));
+    check_num("dict get missing is None", match levels.get("luck") { .Some(v) => v, .None => -1 }, -1);
+    levels.remove("power");
+    check_num("dict remove", levels.keys().len(), 1);
+    let mut owned = df.dict(DfString, Gear);
+    owned["main"] = Gear { name = "staff", power = rt(9) };
+    check_num("dict of structs", owned["main"].power, 9);
+}
 
 fn auto_storage(p: df.Player) {
     score.set(10);
@@ -271,6 +392,29 @@ fn auto_storage(p: df.Player) {
     let k = rt(1);
     @var(DfNum, "selftest.dyn.{k}", "game") = rt(42);
     check_num("%var in a variable name", @var(DfNum, "selftest.dyn.1", "game"), 42);
+}
+
+// Stored values as places (Question 100): `handle[p]` is the variable itself.
+comp Kit = struct { gear: DfList(DfString), levels: DfDict(DfString, DfNum) };
+comp kits = df.PerPlayer(Kit) { name = "selftest.kit", saved = false };
+fn auto_stored_places(p: df.Player) {
+    kits[p].gear = df.list(DfString);
+    kits[p].levels = df.dict(DfString, DfNum);
+    kits[p].gear.push("sword");
+    add_names(mut kits[p].gear, "bow");
+    kits[p].levels["speed"] = rt(1);
+    kits[p].levels["speed"] += 2;
+    check_num("push to a stored list in place", kits[p].gear.len(), 3);
+    check_text("stored list element", kits[p].gear[2], "bow");
+    check_num("stored dictionary +=", kits[p].levels["speed"], 3);
+    coins[p] = rt(4);
+    coins[p] += 3;
+    coins[p] = coins[p] * 2;
+    check_num("coins[p] += and =", coins.get(p), 14);
+}
+fn add_names(mut names: DfList(DfString), name: DfString) {
+    names.push(name);
+    names.push(name);
 }
 
 fn auto_players(p: df.Player) {
@@ -313,8 +457,13 @@ fn run_auto(p: df.Player) {
     auto_big_ops();
     auto_float();
     auto_float_cmp();
+    auto_compare();
     auto_text();
+    auto_lists();
+    auto_dicts();
     auto_storage(p);
+    auto_stored_places(p);
+    auto_unions(p);
     auto_players(p);
     auto_processes();
 }

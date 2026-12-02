@@ -13,17 +13,17 @@ fn op_trait(op: BinOp) -> (&'static str, &'static str) {
         BinOp::Mul => ("Mul", "mul"),
         BinOp::Div => ("Div", "div"),
         BinOp::Rem => ("Rem", "rem"),
-        BinOp::Eq => ("PartialEq", "eq"),
-        BinOp::Ne => ("PartialEq", "ne"),
-        BinOp::Lt => ("PartialOrd", "lt"),
-        BinOp::Le => ("PartialOrd", "le"),
-        BinOp::Gt => ("PartialOrd", "gt"),
-        BinOp::Ge => ("PartialOrd", "ge"),
+        BinOp::Eq => ("Equality", "eq"),
+        BinOp::Ne => ("Equality", "ne"),
+        BinOp::Lt => ("Order", "lt"),
+        BinOp::Le => ("Order", "le"),
+        BinOp::Gt => ("Order", "gt"),
+        BinOp::Ge => ("Order", "ge"),
         BinOp::And | BinOp::Or => unreachable!(),
     }
 }
 
-pub(super) const LANG_TRAITS: &[&str] = &["Add", "Sub", "Mul", "Div", "Rem", "Neg", "PartialEq", "PartialOrd"];
+pub(super) const LANG_TRAITS: &[&str] = &["Add", "Sub", "Mul", "Div", "Rem", "Neg", "Equality", "Order"];
 
 /// Whether operators on this type go through traits.
 pub(super) fn is_user_ty(t: Ty) -> bool {
@@ -41,7 +41,33 @@ impl Compiler {
         while let Some(p) = self.pending_impls.pop_front() {
             self.resolve_impl(p)?;
         }
+        // Required traits (Question 094), once their `impl`s may have been seen.
+        for i in 0..self.impls.len() {
+            if self.impls[i].supers_checked {
+                continue;
+            }
+            self.impls[i].supers_checked = true;
+            let (self_ty, span) = (self.impls[i].self_ty, self.impls[i].span);
+            for (stid, sargs) in self.impls[i].supers.clone() {
+                if !self.impls.iter().any(|j| j.self_ty == self_ty && j.trait_id == stid && j.args == sargs) {
+                    let shown = self.impl_name(self.impls[i].trait_id, &self.impls[i].args.clone(), self_ty);
+                    let need = self.impl_name(stid, &sargs, self_ty);
+                    let d = Diag::error(span, format!("`{}` implements {shown}, which requires {need}, but `{}` does not implement it", self.ty_name(self_ty), self.ty_name(self_ty)))
+                        .note(format!("add `impl {} {{ ... }}` (Question 094)", need.trim_matches('`')));
+                    return Err(Ctrl::Err(d));
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// The file that declares a type, if it has one (built-in types do not).
+    fn type_file(&self, ty: Ty) -> Option<crate::source::FileId> {
+        match ty {
+            Ty::Struct(sid) => self.structs[sid as usize].file,
+            Ty::Union(uid) => self.unions[uid as usize].file,
+            _ => None,
+        }
     }
 
     /// `Trait` or `Trait(Args)`: the trait and the arguments written.
@@ -107,14 +133,34 @@ impl Compiler {
         let args = self.trait_args(tid, given.unwrap_or_default(), self_ty, decl.trait_expr.span)?;
         let tname = self.traits[tid as usize].name.clone();
         let shown = self.impl_name(tid, &args, self_ty);
+        // The orphan rule (Question 095): the trait's file, the type's file, or
+        // the file of a type among the trait's arguments (`Mul(V2) for DfNum`).
+        let here = decl.span.file;
+        let local = here == self.traits[tid as usize].decl.span.file
+            || std::iter::once(self_ty).chain(args.iter().copied()).any(|t| self.type_file(t) == Some(here));
+        if !local {
+            let d = Diag::error(decl.span, format!("{shown} for `{}` must be implemented in the file that declares `{tname}`, `{}` or one of the trait's argument types", self.ty_name(self_ty), self.ty_name(self_ty)))
+                .note("to give a type from elsewhere a trait from elsewhere, wrap it in a struct of your own (Question 095)");
+            return Err(Ctrl::Err(d));
+        }
         if self.impls.iter().any(|i| i.self_ty == self_ty && i.trait_id == tid && i.args == args) {
             return err(decl.span, format!("`{}` implements {shown} twice", self.ty_name(self_ty)));
         }
         let tdecl = self.traits[tid as usize].decl.clone();
-        // Witnesses written in the block (Question 027: any function value).
+        // Witnesses written in the block (Question 027: any function value),
+        // and associated types (Question 093).
         let mut given: IndexMap<String, (Rc<FuncVal>, Span)> = IndexMap::new();
+        let mut assoc: IndexMap<String, Ty> = IndexMap::new();
         for item in &decl.items {
             let Item::Comp { name, value, .. } = item;
+            if tdecl.assoc.iter().any(|(a, _)| a.name == name.name) {
+                if assoc.contains_key(&name.name) {
+                    return err(name.span, format!("`{}` is given twice", name.name));
+                }
+                let t = self.eval_type(value, &wenv)?;
+                assoc.insert(name.name.clone(), t);
+                continue;
+            }
             if !tdecl.members.iter().any(|m| m.name.name == name.name) {
                 return err(name.span, format!("`{tname}` has no member `{}`", name.name));
             }
@@ -137,8 +183,26 @@ impl Compiler {
         for ((pname, _), t) in tdecl.params.iter().zip(&args) {
             denv.define(&pname.name, Binding::Val(Val::Type(*t)));
         }
-        let mut members = IndexMap::new();
         let mut missing = Vec::new();
+        for (a, default) in &tdecl.assoc {
+            let t = match (assoc.get(&a.name), default) {
+                (Some(t), _) => *t,
+                (None, Some(d)) => self.eval_type(d, &denv)?,
+                (None, None) => {
+                    missing.push(format!("`comp {}`", a.name));
+                    continue;
+                }
+            };
+            denv.define(&a.name, Binding::Val(Val::Type(t)));
+            assoc.insert(a.name.clone(), t);
+        }
+        let mut supers = Vec::new();
+        for s in &tdecl.supers {
+            let (stid, sgiven) = self.trait_ref(s, &denv)?;
+            let sargs = self.trait_args(stid, sgiven.unwrap_or_default(), self_ty, s.span)?;
+            supers.push((stid, sargs));
+        }
+        let mut members = IndexMap::new();
         for m in &tdecl.members {
             let f = match given.get(&m.name.name) {
                 Some((f, span)) => {
@@ -159,7 +223,7 @@ impl Compiler {
                 .note("every required trait member needs a witness in the `impl` block (Question 030)");
             return Err(Ctrl::Err(d));
         }
-        self.impls.push(ImplInfo { self_ty, trait_id: tid, args, members, span: decl.span });
+        self.impls.push(ImplInfo { self_ty, trait_id: tid, args, members, assoc, supers, supers_checked: false, span: decl.span });
         Ok(())
     }
 
@@ -229,7 +293,7 @@ impl Compiler {
             env.define(&name, Binding::Val(v));
             args.push(Expr { kind: ExprKind::Ident(name), span });
         }
-        self.call(f, Some((recv, span)), &args, &env, cx, span)
+        self.call(f, Some((recv, span, false)), &args, &env, cx, span)
     }
 
     /// `a op b` where an operand is a user type: the operator's std trait.
@@ -269,26 +333,39 @@ impl Compiler {
     /// `recv.name(...)` where `name` is a trait member: one witness, or an
     /// error asking for qualification (Questions 029, 032).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn call_witness(&mut self, recv: Val, recv_span: Span, inherent: bool, found: Vec<usize>, name: &Ident, args: &[Expr], env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
+    pub(super) fn call_witness(&mut self, recv: Val, recv_span: Span, recv_place: bool, inherent: bool, found: Vec<usize>, name: &Ident, args: &[Expr], env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
         let ty = self.ty_of(&recv);
         if inherent || found.len() > 1 {
             let mut origins: Vec<String> = found.iter().map(|&i| self.impl_name(self.impls[i].trait_id, &self.impls[i].args, ty)).collect();
             if inherent {
                 origins.insert(0, format!("`{}` itself", self.ty_name(ty)));
             }
-            let first = found.first().map(|&i| self.impl_name(self.impls[i].trait_id, &self.impls[i].args, ty)).unwrap_or_default();
+            // Spelled with its arguments when the trait is implemented more than once.
+            let first = found.first().map(|&i| {
+                let tid = self.impls[i].trait_id;
+                let several = self.impls.iter().filter(|j| j.self_ty == ty && j.trait_id == tid).count() > 1;
+                let t = &self.traits[tid as usize];
+                if several && !self.impls[i].args.is_empty() {
+                    format!("{}({})", t.name, self.impls[i].args.iter().map(|a| self.ty_name(*a)).collect::<Vec<_>>().join(", "))
+                } else {
+                    self.impl_name(tid, &self.impls[i].args, ty)
+                }
+            }).unwrap_or_default();
             let d = Diag::error(name.span, format!("`{}` on `{}` is ambiguous: it comes from {}", name.name, self.ty_name(ty), origins.join(" and ")))
                 .note(format!("name the trait: `value.({}).{}(...)` (Questions 029, 032, 033)", first.trim_matches('`'), name.name));
             return Err(Ctrl::Err(d));
         }
         let f = self.impls[found[0]].members[&name.name].clone();
-        self.call(&f, Some((recv, recv_span)), args, env, cx, span)
+        self.call(&f, Some((recv, recv_span, recv_place)), args, env, cx, span)
     }
 
     /// `recv.(Trait).name(...)` (Question 033).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn call_qualified(&mut self, base: &Expr, tr: &Expr, name: &Ident, args: &[Expr], env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
-        let recv = self.expr(base, env, cx, None)?;
+        let (recv, place) = match self.eval_place(base, env, cx)? {
+            Some(v) => (v, true),
+            None => (self.expr(base, env, cx, None)?, false),
+        };
         let ty = self.ty_of(&recv);
         self.resolve_impls()?;
         let (tid, given) = self.trait_ref(tr, env)?;
@@ -308,6 +385,6 @@ impl Compiler {
         let Some(f) = self.impls[i].members.get(&name.name).cloned() else {
             return err(name.span, format!("`{tname}` has no member `{}`", name.name));
         };
-        self.call(&f, Some((recv, base.span)), args, env, cx, span)
+        self.call(&f, Some((recv, base.span, place)), args, env, cx, span)
     }
 }
