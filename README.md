@@ -170,6 +170,34 @@ fn on_click(e: df.events.ClickEntity) {
 - **Unknown entities:** `e.entity()` (ClickEntity, LeftClickEntity) and `ent.by_uuid(uuid)` give an `AnyEntity`; `as_kind` narrows it.
 - **Each action** selects the entity by UUID, acts, and resets the selection.
 
+### Player data in buckets
+
+Per-player saved variables (`df.PerPlayer`) all stay loaded for every player who ever joined, and share a 10 MB budget. Past it, the plot's whole save fails. Bucket variables ([Question 107](design/107_DiamondFire_bucket_variables.md)) load and save one bucket at a time, in a namespace you set up on the plot. A struct type is a bucket's contents, and each field is one variable in the bucket:
+
+```flang
+comp Profile = struct { created: bool, max_oxygen: DfNum, money: df.Big };
+comp ActiveSlot = df.PerPlayer(DfNum) { name = "active_slot", saved = true };
+comp prof = df.PlayerBucket(Profile) { namespace = "divegame", slot = .Some(ActiveSlot) };
+
+fn on_join(e: df.events.Join) {
+    let p = e.player();
+    match prof.load(p) {                         // bucket "<uuid>-<slot>"
+        .Ok => {}
+        .Err(why) => { p.send("<red>Could not load your save: {why}"); return; }
+    }
+    if !prof[p].created {
+        prof[p] = Profile { created = true, max_oxygen = 100, money = df.big(0) };
+    }
+}
+fn on_leave(e: df.events.Leave) { _ = prof.save_unload(e.player()); }
+
+prof[p].max_oxygen += 5;                         // anywhere, once loaded
+```
+
+- **Keys:** `df.PlayerBucket` keys a player's bucket `"<uuid>-<slot>"`, or `"<uuid>"` with `slot = .None`. `df.BucketStore(T) { namespace }` takes any key: `store.load(key)`, `store[key].field`.
+- **Results:** `load`, `save` and `save_unload` return `.Ok` or `.Err(reason)`, with DiamondFire's reason (`"active_lock"`, `"unknown_namespace"`, `"no_access"`, `"loaded_buckets_limit_reached"`, ...). `prof.switch(p, slot)` saves and unloads the current slot, then loads the other.
+- **Load before use:** a variable of a bucket that isn't loaded reads 0, and writes to it are lost.
+
 ### Long code lines
 
 No template is longer than 300 Minecraft blocks ([Question 104](design/104_Long_DiamondFire_code_lines.md)). A longer line has runs of its blocks moved into new functions named after it (`draw_main~1`, `draw_main~2`, ...), each called where the run was. The build lists each line's length (`draw_main  132 blocks, 280 long`).

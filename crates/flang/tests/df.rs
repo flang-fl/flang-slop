@@ -832,3 +832,53 @@ fn entities_have_a_type_per_kind() {
         "`Interaction` has no member `set_scale`");
     fails("fn h(e: df.events.Join) { _ = e.entity(); }", "only the ClickEntity and LeftClickEntity events");
 }
+
+#[test]
+fn block_checks() {
+    let t = text(&ok("fn h(e: df.events.Jump) {
+            let p = e.player();
+            if df.block_is(p.eye_location(), [\"water\", \"kelp_plant\"]) { p.send(\"wet\"); }
+        }"));
+    assert!(t.contains("<Eye Location @Default>"), "{t}");
+    assert!(t.contains("if_game \"BlockEquals\" ($~2, \"water\", \"kelp_plant\")"), "{t}");
+    fails("fn h(e: df.events.Jump) { _ = df.block_is(e.player().location(), [\"a\", \"b\", \"c\", \"d\", \"e\", \"f\", \"g\", \"h\", \"i\"]); }",
+        "block_is takes 1 to 8 blocks");
+}
+
+#[test]
+fn stored_bools() {
+    let t = text(&ok("comp Dead = df.PerPlayer(bool) { name = \"Dead\", saved = false };
+        fn h(e: df.events.Jump) {
+            let p = e.player();
+            Dead.set(p, p.is_swimming());
+            if Dead.get(p) { p.send(\"dead\"); }
+        }"));
+    assert!(t.contains("if_player \"IsSwimming\""), "{t}");
+    assert!(t.contains("if_var \"=\" (unsaved:%var(~1)/Dead, 1)"), "{t}");
+}
+
+#[test]
+fn bucket_variables() {
+    let lines = ok("comp Profile = struct { created: bool, max_oxygen: DfNum };
+        comp ActiveSlot = df.PerPlayer(DfNum) { name = \"active_slot\", saved = true };
+        comp prof = df.PlayerBucket(Profile) { namespace = \"divegame\", slot = .Some(ActiveSlot) };
+        fn h(e: df.events.Join) {
+            let p = e.player();
+            match prof.load(p) {
+                .Ok => {}
+                .Err(why) => { p.send(\"{why}\"); return; }
+            }
+            prof[p].max_oxygen += 5;
+            _ = prof.save_unload(p);
+        }");
+    let t = text(&lines);
+    assert!(t.contains("set_var \"LoadBucket\" ($~3, \"%var(~1)-%var(~2)\", \"divegame\")"), "{t}");
+    assert!(t.contains("set_var \"+=\" (bucket[divegame/%var(~1)-%var("), "{t}");
+    assert!(t.contains("]:max_oxygen, 5)"), "{t}");
+    // An ignored result leaves no empty `if`.
+    assert!(!t.contains("{\n    }"), "{t}");
+    let json = decode(&template_item(&lines[0])).to_string();
+    assert!(json.contains("\"id\":\"bucket_var\"") && json.contains("\"namespace_type\":\"ALIAS\"") && json.contains("\"namespace_alias\":\"divegame\""), "{json}");
+    fails("comp prof = df.PlayerBucket(DfNum) { namespace = \"x\", slot = .None };
+        fn h(e: df.events.Join) { _ = prof.switch(e.player(), 1); }", "switch needs a `slot`");
+}

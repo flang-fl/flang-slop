@@ -5,6 +5,17 @@ assembles crates/flang/std/df.fl.
 """
 import json
 import pathlib
+import re
+
+# DiamondFire's code names abbreviate some words (`PlayerTakeDmg`); flang's
+# names spell them out (`PlayerTakeDamage`). The event's `df_event` keeps the
+# code name, which the template needs.
+FULL_WORDS = {"Dmg": "Damage", "Proj": "Projectile", "Inv": "Inventory", "Spec": "Spectating", "Slay": "Slayer"}
+
+
+def full_name(code_name):
+    words = re.findall(r"[A-Z]+(?![a-z])|[A-Z][a-z]*", code_name)
+    return "".join(FULL_WORDS.get(w, w) for w in words)
 
 root = pathlib.Path(__file__).resolve().parent.parent
 dump = json.loads((root / "actiondump.json").read_text())
@@ -25,4 +36,4 @@ for block, ctor in (("PLAYER EVENT", "PlayerEvent"), ("GAME EVENT", "GameEvent")
             print(f"// {line}")
         if action["icon"].get("cancellable"):
             print("// Cancellable.")
-        print(f'comp {name} = {ctor}("{name}", {cancellable});')
+        print(f'comp {full_name(name)} = {ctor}("{full_name(name)}", "{name}", {cancellable});')

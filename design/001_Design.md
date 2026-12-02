@@ -114,6 +114,7 @@
 - On DiamondFire, the compiler splits any code line longer than 300 Minecraft blocks: runs of its blocks move into new functions called in their place, sharing the line's variables through variable parameters. [Question 104, answer A](104_Long_DiamondFire_code_lines.md)
 - On DiamondFire, each entity kind has its own standard-library type (such as an item display or an interaction entity), and traits describe the shared groups (`Entity`, and `Display` requiring `Entity`, ...) with default members, so a method exists only on the kinds it works with. Spawning returns the precise type; an entity of unknown kind, such as the one an event reports, has a general type that a checked conversion narrows. [Question 105, answer B with qualification](105_DiamondFire_entity_types.md)
 - The DiamondFire standard library keeps the names nearly every program uses flat in `df` (players, numbers, big numbers, lists, storage handles) and puts large specialised families in sub-files reached through their namespace, such as `df.events` and `df.entities`; programs alias them as needed (`comp ev = df.events;`). [Question 106, answer C](106_DiamondFire_std_sub_files.md)
+- DiamondFire bucket variables are reached through typed handles: a struct type is a bucket's contents, one bucket variable per field, read and changed in place by key (`df.BucketStore(T)`). A per-player handle builds the bucket key from the player and an optional per-player slot (`"<uuid>-<slot>"`), so game code writes `prof[p].field` as with per-player saved values. Loading reports success or the DiamondFire failure cause. [Question 107, answer C](107_DiamondFire_bucket_variables.md)
 
 ## Question index
 
@@ -222,5 +223,6 @@
 - [104: What happens when a DiamondFire code line is too long?](104_Long_DiamondFire_code_lines.md)
 - [105: How do DiamondFire entities get types?](105_DiamondFire_entity_types.md)
 - [106: How is the DiamondFire standard library split into sub-files?](106_DiamondFire_std_sub_files.md)
+- [107: How does the DiamondFire standard library use bucket variables?](107_DiamondFire_bucket_variables.md)
 
 Decisions made in the question files will be reflected here as the language takes shape.

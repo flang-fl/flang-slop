@@ -2826,11 +2826,17 @@ impl Compiler {
                 Ok(Val::Str(std::env::var(key).unwrap_or_default().into()))
             }
             "out" => err(span, "`@out(T)` is only valid as a `@dfir` argument"),
+            // `@var(T, name, scope)`, or `@var(T, name, "bucket", key, namespace)`
+            // for a variable in a bucket (Question 107).
             "var" => {
-                arity(3)?;
+                if args.len() != 3 && args.len() != 5 {
+                    return err(span, "`@var` takes 3 arguments, or 5 for a bucket variable (type, name, \"bucket\", key, namespace)");
+                }
                 let ty = self.eval_type(&args[0], env)?;
                 let is_struct = matches!(ty, Ty::Struct(_) | Ty::Union(_));
-                if !is_struct && (ty.df_kind().is_none() || ty == Ty::Bool) {
+                // A `bool` is a number variable holding 1 or 0, as in line
+                // variables; an unset variable reads as 0, so `false`.
+                if !is_struct && ty.df_kind().is_none() && ty != Ty::Bool {
                     return err(args[0].span, format!("`{}` cannot be stored in a single DiamondFire variable", self.ty_name(ty)));
                 }
                 let var_name = match self.expr(&args[1], env, cx, Some(Ty::DfString))? {
@@ -2843,7 +2849,32 @@ impl Compiler {
                     "local" => DfScope::Local,
                     "game" => DfScope::Game,
                     "save" => DfScope::Save,
-                    other => return err(args[2].span, format!("unknown variable scope `{other}`; use line, local, game, or save")),
+                    "bucket" => DfScope::Bucket,
+                    other => return err(args[2].span, format!("unknown variable scope `{other}`; use line, local, game, save, or bucket")),
+                };
+                let bucket = if args.len() == 5 {
+                    if scope != DfScope::Bucket {
+                        return err(span, "only a bucket variable takes a key and a namespace");
+                    }
+                    let key = match self.expr(&args[3], env, cx, Some(Ty::DfString))? {
+                        Val::Str(s) => s.to_string(),
+                        Val::Rt(_, Opd::Item { item: DfItem::Txt(t), .. }) => t,
+                        // A key computed at runtime: DF evaluates the key as a
+                        // text expression, so it can name a line variable.
+                        Val::Rt(Ty::DfString, Opd::Item { item: DfItem::Var { name, scope: DfScope::Line }, .. }) => format!("%var({name})"),
+                        _ => return err(args[3].span, "a bucket key must be text (a literal, an interpolation, or a text line variable)"),
+                    };
+                    Some((key, self.comp_str(&args[4], env, "the namespace alias")?))
+                } else if scope == DfScope::Bucket {
+                    return err(span, "a bucket variable needs a key and a namespace: `@var(T, name, \"bucket\", key, namespace)`");
+                } else {
+                    None
+                };
+                // In a bucket, a struct's fields may be named by themselves:
+                // an empty base name gives `max_oxygen`, not `.max_oxygen`.
+                let pack = |name: String| match &bucket {
+                    Some((key, ns)) => crate::df::ir::bucket_name(name.strip_prefix('.').unwrap_or(&name), key, ns),
+                    None => name,
                 };
                 if is_struct {
                     // A struct is one variable per field: `<name>.<field>`, like
@@ -2854,11 +2885,11 @@ impl Compiler {
                     let vals: Vec<Val> = leaves
                         .into_iter()
                         .zip(paths)
-                        .map(|(leaf, path)| Val::rt(leaf, DfItem::Var { name: path, scope }, true))
+                        .map(|(leaf, path)| Val::rt(leaf, DfItem::Var { name: pack(path), scope }, true))
                         .collect();
                     return Ok(self.rebuild(ty, &mut vals.into_iter()));
                 }
-                Ok(Val::rt(ty, DfItem::Var { name: var_name, scope }, true))
+                Ok(Val::rt(ty, DfItem::Var { name: pack(var_name), scope }, true))
             }
             // Marks a std trait as the one an operator uses: `@lang("Add", trait ...)`.
             "lang" => {

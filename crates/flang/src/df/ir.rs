@@ -13,6 +13,26 @@ pub enum Scope {
     Local,
     Game,
     Save,
+    /// A bucket variable (Question 107). Its bucket key and namespace alias
+    /// ride in the variable's name (see [`bucket_name`]), so passes that
+    /// rename `%var(..)` references or check mentions cover the key too.
+    Bucket,
+}
+
+const BUCKET_SEP: char = '\u{1}';
+
+/// The name of a bucket variable: `name`, in the bucket `key` (a text
+/// expression, so it may contain `%var(..)`), in namespace alias `namespace`
+/// (empty for the plot's default namespace).
+pub fn bucket_name(name: &str, key: &str, namespace: &str) -> String {
+    format!("{name}{BUCKET_SEP}{key}{BUCKET_SEP}{namespace}")
+}
+
+/// Splits a [`bucket_name`] into (name, key, namespace).
+pub fn split_bucket_name(packed: &str) -> (&str, &str, &str) {
+    let mut parts = packed.splitn(3, BUCKET_SEP);
+    let name = parts.next().unwrap_or_default();
+    (name, parts.next().unwrap_or_default(), parts.next().unwrap_or_default())
 }
 
 impl Scope {
@@ -22,6 +42,7 @@ impl Scope {
             Scope::Local => "local",
             Scope::Game => "unsaved",
             Scope::Save => "saved",
+            Scope::Bucket => "bucket",
         }
     }
 }
@@ -65,6 +86,11 @@ impl Item {
                 json!({ "sound": id, "pitch": pitch, "vol": vol, "mappingVersion": d.version("sound_mapping") }),
             ),
             Item::Item(snbt) => ("item", json!({ "item": snbt })),
+            Item::Var { name, scope: Scope::Bucket } => {
+                let (name, key, namespace) = split_bucket_name(name);
+                let kind = if namespace.is_empty() { "DEFAULT" } else { "ALIAS" };
+                ("bucket_var", json!({ "name": name, "key": key, "namespace_type": kind, "namespace_alias": namespace }))
+            }
             Item::Var { name, scope } => ("var", json!({ "name": name, "scope": scope.key() })),
             Item::GVal { name, target } => ("g_val", json!({ "type": name, "target": target })),
             Item::Param { name, ty, optional } => (
@@ -89,6 +115,10 @@ impl Item {
             Item::Item(snbt) => format!("item({snbt})"),
             Item::Var { name, scope } => match scope {
                 Scope::Line => format!("${name}"),
+                Scope::Bucket => {
+                    let (name, key, namespace) = split_bucket_name(name);
+                    format!("bucket[{namespace}/{key}]:{name}")
+                }
                 other => format!("{}:{name}", other.key()),
             },
             Item::GVal { name, target } => format!("<{name} @{target}>"),
@@ -337,11 +367,16 @@ pub fn optimize(line: &mut Line) {
         elide_default_selection(line);
     }
     merge_reselects(&mut line.ops);
+    tidy_ifs(&mut line.ops);
     propagate_copies(line);
     shift_index_ranges(line);
     while let Some((t, v)) = find_common(&line.ops, &line.ops) {
         rename(&mut line.ops, &t, &v);
     }
+    remove_dead_temps(line);
+    // Removing temps can leave branches empty; tidy them, then drop the
+    // temps only those branches' conditions read.
+    tidy_ifs(&mut line.ops);
     remove_dead_temps(line);
     retarget_results(line);
     // A function ends by itself; a trailing `Return` is redundant.
@@ -350,6 +385,34 @@ pub fn optimize(line: &mut Line) {
             && a.block == "control" && a.action == "Return" {
                 line.ops.pop();
             }
+}
+
+/// Empty branches: `if c { } else { x }` becomes `if NOT c { x }`, an empty
+/// `else` goes, and an `if` with nothing in it at all goes (conditions have
+/// no effects), so an ignored result costs no blocks.
+fn tidy_ifs(ops: &mut Vec<Op>) {
+    for op in ops.iter_mut() {
+        match op {
+            Op::If { cond, then, otherwise } => {
+                tidy_ifs(then);
+                if let Some(o) = otherwise {
+                    tidy_ifs(o);
+                    if o.is_empty() {
+                        *otherwise = None;
+                    }
+                }
+                if then.is_empty() && cond.block.starts_with("if_")
+                    && let Some(o) = otherwise.take()
+                {
+                    *then = o;
+                    cond.negated = !cond.negated;
+                }
+            }
+            Op::Repeat { body, .. } => tidy_ifs(body),
+            Op::Action(_) => {}
+        }
+    }
+    ops.retain(|op| !matches!(op, Op::If { cond, then, otherwise: None } if then.is_empty() && cond.block.starts_with("if_")));
 }
 
 fn is_select(op: &Op, action: &str) -> bool {

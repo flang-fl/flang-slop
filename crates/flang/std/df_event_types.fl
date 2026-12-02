@@ -9,10 +9,12 @@
 //         match ctx { .DiamondFire(plot) => plot.handle(on_join), _ => {} }
 //     }
 
-comp PlayerEvent = comp fn(comp name: str, comp cancellable: bool) -> type {
+// `name` is flang's name for the event, used in messages and checks;
+// `df_name` is DiamondFire's code name (`PlayerTakeDmg`), which templates use.
+comp PlayerEvent = comp fn(comp name: str, comp df_name: str, comp cancellable: bool) -> type {
     struct {
         comp df_block = "event";
-        comp df_event = name;
+        comp df_event = df_name;
 
         // The player the event happened to.
         inline fn player(self: Self) -> Player {
@@ -72,10 +74,12 @@ comp PlayerEvent = comp fn(comp name: str, comp cancellable: bool) -> type {
     }
 }
 
-comp GameEvent = comp fn(comp name: str, comp cancellable: bool) -> type {
+// `name` is flang's name for the event, used in messages and checks;
+// `df_name` is DiamondFire's code name (`PlayerTakeDmg`), which templates use.
+comp GameEvent = comp fn(comp name: str, comp df_name: str, comp cancellable: bool) -> type {
     struct {
         comp df_block = "game_event";
-        comp df_event = name;
+        comp df_event = df_name;
 
         inline fn cancel(self: Self) {
             @if !cancellable { @compile_error("the {name} event cannot be cancelled"); }

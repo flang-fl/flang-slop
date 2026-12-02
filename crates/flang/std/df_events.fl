@@ -4,436 +4,436 @@
 // Executes code when a player's
 // air level changes.
 // Cancellable.
-comp AirChange = PlayerEvent("AirChange", true);
+comp AirChange = PlayerEvent("AirChange", "AirChange", true);
 // Executes code when a
 // player breaks a block.
 // Cancellable.
-comp BreakBlock = PlayerEvent("BreakBlock", true);
+comp BreakBlock = PlayerEvent("BreakBlock", "BreakBlock", true);
 // Executes code when a
 // player breaks an item.
-comp BreakItem = PlayerEvent("BreakItem", false);
+comp BreakItem = PlayerEvent("BreakItem", "BreakItem", false);
 // Executes code when a
 // player changes a sign.
 // Cancellable.
-comp ChangeSign = PlayerEvent("ChangeSign", true);
+comp ChangeSign = PlayerEvent("ChangeSign", "ChangeSign", true);
 // Executes code when a player
 // changes their hotbar slot.
 // Cancellable.
-comp ChangeSlot = PlayerEvent("ChangeSlot", true);
+comp ChangeSlot = PlayerEvent("ChangeSlot", "ChangeSlot", true);
 // Executes code when a
 // player sends a chat
 // message.
 // Cancellable.
-comp Chat = PlayerEvent("Chat", true);
+comp Chat = PlayerEvent("Chat", "Chat", true);
 // Executes code when a player
 // clicks a slot in a container.
 // Cancellable.
-comp ClickContainerSlot = PlayerEvent("ClickContainerSlot", true);
+comp ClickContainerSlot = PlayerEvent("ClickContainerSlot", "ClickContainerSlot", true);
 // Executes code when a player clicks
 // a custom ID dialog button.
-comp ClickDialog = PlayerEvent("ClickDialog", false);
+comp ClickDialog = PlayerEvent("ClickDialog", "ClickDialog", false);
 // Executes code when a player
 // right clicks an entity.
 // Cancellable.
-comp ClickEntity = PlayerEvent("ClickEntity", true);
+comp ClickEntity = PlayerEvent("ClickEntity", "ClickEntity", true);
 // Executes code when a player clicks
 // a slot inside their inventory.
 // Cancellable.
-comp ClickInvSlot = PlayerEvent("ClickInvSlot", true);
+comp ClickInventorySlot = PlayerEvent("ClickInventorySlot", "ClickInvSlot", true);
 // Executes code when a player
 // clicks a slot in an inventory
 // menu.
-comp ClickMenuSlot = PlayerEvent("ClickMenuSlot", false);
+comp ClickMenuSlot = PlayerEvent("ClickMenuSlot", "ClickMenuSlot", false);
 // Executes code when a player
 // right clicks another player.
-comp ClickPlayer = PlayerEvent("ClickPlayer", false);
+comp ClickPlayer = PlayerEvent("ClickPlayer", "ClickPlayer", false);
 // Executes code when a
 // player closes an inventory.
-comp CloseInv = PlayerEvent("CloseInv", false);
+comp CloseInventory = PlayerEvent("CloseInventory", "CloseInv", false);
 // Executes code when an area of
 // effect cloud applies its potion
 // effect(s) to a player.
 // Cancellable.
-comp CloudImbuePlayer = PlayerEvent("CloudImbuePlayer", true);
+comp CloudImbuePlayer = PlayerEvent("CloudImbuePlayer", "CloudImbuePlayer", true);
 // Executes code when a player
 // types a command on the plot.
-comp Command = PlayerEvent("Command", false);
+comp Command = PlayerEvent("Command", "Command", false);
 // Executes code when a player
 // eats or drinks an item.
 // Cancellable.
-comp Consume = PlayerEvent("Consume", true);
+comp Consume = PlayerEvent("Consume", "Consume", true);
 // Executes code when a
 // player damages an entity.
 // Cancellable.
-comp DamageEntity = PlayerEvent("DamageEntity", true);
+comp DamageEntity = PlayerEvent("DamageEntity", "DamageEntity", true);
 // Executes code when a player
 // dies, not as a result of another
 // player or entity.
 // Cancellable.
-comp Death = PlayerEvent("Death", true);
+comp Death = PlayerEvent("Death", "Death", true);
 // Executes code when a
 // player dismounts a vehicle
 // or other entity.
 // Cancellable.
-comp Dismount = PlayerEvent("Dismount", true);
+comp Dismount = PlayerEvent("Dismount", "Dismount", true);
 // Executes code when a
 // player drops an item.
 // Cancellable.
-comp DropItem = PlayerEvent("DropItem", true);
+comp DropItem = PlayerEvent("DropItem", "DropItem", true);
 // Executes code when a player
 // edits or signs a book.
 // Cancellable.
-comp EditBook = PlayerEvent("EditBook", true);
+comp EditBook = PlayerEvent("EditBook", "EditBook", true);
 // Executes code when an
 // entity damages a player.
 // Cancellable.
-comp EntityDmgPlayer = PlayerEvent("EntityDmgPlayer", true);
+comp EntityDamagePlayer = PlayerEvent("EntityDamagePlayer", "EntityDmgPlayer", true);
 // Executes code when an
 // entity applies knockback
 // to a player.
 // Cancellable.
-comp EntityKnockback = PlayerEvent("EntityKnockback", true);
+comp EntityKnockback = PlayerEvent("EntityKnockback", "EntityKnockback", true);
 // Executes code when a
 // player gains exhaustion.
 // Cancellable.
-comp Exhaustion = PlayerEvent("Exhaustion", true);
-comp FallDamage = PlayerEvent("FallDamage", false);
+comp Exhaustion = PlayerEvent("Exhaustion", "Exhaustion", true);
+comp FallDamage = PlayerEvent("FallDamage", "FallDamage", false);
 // Executes code when a player
 // fishes an entity,
 // player, or nothing.
 // Cancellable.
-comp Fish = PlayerEvent("Fish", true);
+comp Fish = PlayerEvent("Fish", "Fish", true);
 // Executes code when a player
 // causes a horse to jump.
-comp HorseJump = PlayerEvent("HorseJump", false);
+comp HorseJump = PlayerEvent("HorseJump", "HorseJump", false);
 // Executes code when a
 // player joins the plot.
-comp Join = PlayerEvent("Join", false);
+comp Join = PlayerEvent("Join", "Join", false);
 // Executes code when a
 // player jumps.
 // Cancellable.
-comp Jump = PlayerEvent("Jump", true);
+comp Jump = PlayerEvent("Jump", "Jump", true);
 // Executes code when
 // a player kills a mob.
 // Cancellable.
-comp KillMob = PlayerEvent("KillMob", true);
+comp KillMob = PlayerEvent("KillMob", "KillMob", true);
 // Executes code when a player
 // kills another player.
 // Cancellable.
-comp KillPlayer = PlayerEvent("KillPlayer", true);
+comp KillPlayer = PlayerEvent("KillPlayer", "KillPlayer", true);
 // Executes code when a
 // player leaves the plot.
-comp Leave = PlayerEvent("Leave", false);
+comp Leave = PlayerEvent("Leave", "Leave", false);
 // Executes code when a player
 // left clicks.
 // Cancellable.
-comp LeftClick = PlayerEvent("LeftClick", true);
+comp LeftClick = PlayerEvent("LeftClick", "LeftClick", true);
 // Executes code when a player
 // left clicks an entity.
 // Cancellable.
-comp LeftClickEntity = PlayerEvent("LeftClickEntity", true);
+comp LeftClickEntity = PlayerEvent("LeftClickEntity", "LeftClickEntity", true);
 // Executes code when a player
 // left clicks another player.
 // Cancellable.
-comp LeftClickPlayer = PlayerEvent("LeftClickPlayer", true);
+comp LeftClickPlayer = PlayerEvent("LeftClickPlayer", "LeftClickPlayer", true);
 // Executes code when a player
 // loads a crossbow.
 // Cancellable.
-comp LoadCrossbow = PlayerEvent("LoadCrossbow", true);
+comp LoadCrossbow = PlayerEvent("LoadCrossbow", "LoadCrossbow", true);
 // Executes code when
 // a mob kills a player.
 // Cancellable.
-comp MobKillPlayer = PlayerEvent("MobKillPlayer", true);
+comp MobKillPlayer = PlayerEvent("MobKillPlayer", "MobKillPlayer", true);
 // Executes code when
 // a player moves.
 // Cancellable.
-comp Move = PlayerEvent("Move", true);
+comp Move = PlayerEvent("Move", "Move", true);
 // Executes code when a player
 // presses or releases movement
 // keys.
-comp MovementKey = PlayerEvent("MovementKey", false);
+comp MovementKey = PlayerEvent("MovementKey", "MovementKey", false);
 // Executes code when a
 // player declines a plot
 // resource pack prompt.
-comp PackDecline = PlayerEvent("PackDecline", false);
+comp PackDecline = PlayerEvent("PackDecline", "PackDecline", false);
 // Executes code when a
 // player finishes loading a
 // plot resource pack.
-comp PackLoad = PlayerEvent("PackLoad", false);
+comp PackLoad = PlayerEvent("PackLoad", "PackLoad", false);
 // Executes code when a player
 // uses their Pick Block
 // key bind on a block.
 // Cancellable.
-comp PickBlock = PlayerEvent("PickBlock", true);
+comp PickBlock = PlayerEvent("PickBlock", "PickBlock", true);
 // Executes code when a player
 // uses their Pick Block
 // key bind on an entity.
 // Cancellable.
-comp PickEntity = PlayerEvent("PickEntity", true);
+comp PickEntity = PlayerEvent("PickEntity", "PickEntity", true);
 // Executes code when a
 // player picks up an item.
 // Cancellable.
-comp PickUpItem = PlayerEvent("PickUpItem", true);
+comp PickUpItem = PlayerEvent("PickUpItem", "PickUpItem", true);
 // Executes code when a
 // player places a block.
 // Cancellable.
-comp PlaceBlock = PlayerEvent("PlaceBlock", true);
+comp PlaceBlock = PlayerEvent("PlaceBlock", "PlaceBlock", true);
 // Executes code when a
 // player catches on fire.
 // Cancellable.
-comp PlayerCombust = PlayerEvent("PlayerCombust", true);
+comp PlayerCombust = PlayerEvent("PlayerCombust", "PlayerCombust", true);
 // Executes code when a player
 // damages another player.
 // Cancellable.
-comp PlayerDmgPlayer = PlayerEvent("PlayerDmgPlayer", true);
+comp PlayerDamagePlayer = PlayerEvent("PlayerDamagePlayer", "PlayerDmgPlayer", true);
 // Executes code when a player
 // regains health from any
 // source.
 // Cancellable.
-comp PlayerHeal = PlayerEvent("PlayerHeal", true);
+comp PlayerHeal = PlayerEvent("PlayerHeal", "PlayerHeal", true);
 // Executes code when
 // a player resurrects with
 // a totem of undying.
 // Cancellable.
-comp PlayerResurrect = PlayerEvent("PlayerResurrect", true);
+comp PlayerResurrect = PlayerEvent("PlayerResurrect", "PlayerResurrect", true);
 // Executes code when a
 // player takes damage.
 // Cancellable.
-comp PlayerTakeDmg = PlayerEvent("PlayerTakeDmg", true);
+comp PlayerTakeDamage = PlayerEvent("PlayerTakeDamage", "PlayerTakeDmg", true);
 // Executes code when a projectile
 // damages a player.
 // Cancellable.
-comp ProjDmgPlayer = PlayerEvent("ProjDmgPlayer", true);
+comp ProjectileDamagePlayer = PlayerEvent("ProjectileDamagePlayer", "ProjDmgPlayer", true);
 // Executes code when a projectile
 // launched by a player hits a block,
 // an entity, or another player.
-comp ProjHit = PlayerEvent("ProjHit", false);
+comp ProjectileHit = PlayerEvent("ProjectileHit", "ProjHit", false);
 // Executes code when a player
 // purchases a plot product.
-comp Purchase = PlayerEvent("Purchase", false);
+comp Purchase = PlayerEvent("Purchase", "Purchase", false);
 // Executes code when
 // a player respawns.
-comp Respawn = PlayerEvent("Respawn", false);
+comp Respawn = PlayerEvent("Respawn", "Respawn", false);
 // Executes code when a player
 // right clicks while looking at a
 // block or holding an item.
 // Cancellable.
-comp RightClick = PlayerEvent("RightClick", true);
+comp RightClick = PlayerEvent("RightClick", "RightClick", true);
 // Executes code when a player
 // throws a riptide trident.
-comp Riptide = PlayerEvent("Riptide", false);
+comp Riptide = PlayerEvent("Riptide", "Riptide", false);
 // Executes code when a player
 // fires an arrow with a bow.
 // Cancellable.
-comp ShootBow = PlayerEvent("ShootBow", true);
+comp ShootBow = PlayerEvent("ShootBow", "ShootBow", true);
 // Executes code when a player
 // throws a projectile such
 // as snowballs or eggs.
 // Cancellable.
-comp ShootProjectile = PlayerEvent("ShootProjectile", true);
+comp ShootProjectile = PlayerEvent("ShootProjectile", "ShootProjectile", true);
 // Executes code when
 // a player sneaks.
 // Cancellable.
-comp Sneak = PlayerEvent("Sneak", true);
+comp Sneak = PlayerEvent("Sneak", "Sneak", true);
 // Executes code when a player
 // begins breaking a block.
-comp StartBreaking = PlayerEvent("StartBreaking", false);
+comp StartBreaking = PlayerEvent("StartBreaking", "StartBreaking", false);
 // Executes code when a
 // player starts flying.
 // Cancellable.
-comp StartFly = PlayerEvent("StartFly", true);
+comp StartFly = PlayerEvent("StartFly", "StartFly", true);
 // Executes code when a
 // player starts gliding.
 // Cancellable.
-comp StartGlide = PlayerEvent("StartGlide", true);
+comp StartGlide = PlayerEvent("StartGlide", "StartGlide", true);
 // Executes code when a player
 // starts spectating an entity.
-comp StartSpecEntity = PlayerEvent("StartSpecEntity", false);
+comp StartSpectatingEntity = PlayerEvent("StartSpectatingEntity", "StartSpecEntity", false);
 // Executes code when a player
 // starts spectating a player.
-comp StartSpecPlayer = PlayerEvent("StartSpecPlayer", false);
+comp StartSpectatingPlayer = PlayerEvent("StartSpectatingPlayer", "StartSpecPlayer", false);
 // Executes code when a
 // player starts sprinting.
 // Cancellable.
-comp StartSprint = PlayerEvent("StartSprint", true);
+comp StartSprint = PlayerEvent("StartSprint", "StartSprint", true);
 // Executes code when a player
 // stops breaking a block.
-comp StopBreaking = PlayerEvent("StopBreaking", false);
+comp StopBreaking = PlayerEvent("StopBreaking", "StopBreaking", false);
 // Executes code when a
 // player stops flying.
 // Cancellable.
-comp StopFly = PlayerEvent("StopFly", true);
+comp StopFly = PlayerEvent("StopFly", "StopFly", true);
 // Executes code when a
 // player stops gliding.
 // Cancellable.
-comp StopGlide = PlayerEvent("StopGlide", true);
+comp StopGlide = PlayerEvent("StopGlide", "StopGlide", true);
 // Executes code when a player
 // stops spectating an entity.
-comp StopSpecEntity = PlayerEvent("StopSpecEntity", false);
+comp StopSpectatingEntity = PlayerEvent("StopSpectatingEntity", "StopSpecEntity", false);
 // Executes code when a player
 // stops spectating a player.
-comp StopSpecPlayer = PlayerEvent("StopSpecPlayer", false);
+comp StopSpectatingPlayer = PlayerEvent("StopSpectatingPlayer", "StopSpecPlayer", false);
 // Executes code when a
 // player stops sprinting.
 // Cancellable.
-comp StopSprint = PlayerEvent("StopSprint", true);
+comp StopSprint = PlayerEvent("StopSprint", "StopSprint", true);
 // Executes code when a player
 // stops using an item.
-comp StopUsingItem = PlayerEvent("StopUsingItem", false);
+comp StopUsingItem = PlayerEvent("StopUsingItem", "StopUsingItem", false);
 // Executes code when a player
 // swaps an item or items between
 // their main hand and off hand.
 // Cancellable.
-comp SwapHands = PlayerEvent("SwapHands", true);
+comp SwapHands = PlayerEvent("SwapHands", "SwapHands", true);
 // Executes code when a
 // player takes knockback.
 // Cancellable.
-comp TakeKnockback = PlayerEvent("TakeKnockback", true);
+comp TakeKnockback = PlayerEvent("TakeKnockback", "TakeKnockback", true);
 // Executes code when a player
 // tames a mob.
 // Cancellable.
-comp TameEntity = PlayerEvent("TameEntity", true);
+comp TameEntity = PlayerEvent("TameEntity", "TameEntity", true);
 // Executes code when
 // a player is teleported.
 // Cancellable.
-comp Teleport = PlayerEvent("Teleport", true);
+comp Teleport = PlayerEvent("Teleport", "Teleport", true);
 // Executes code when a
 // player stops sneaking.
 // Cancellable.
-comp Unsneak = PlayerEvent("Unsneak", true);
+comp Unsneak = PlayerEvent("Unsneak", "Unsneak", true);
 // Executes code when a
 // player presses the jump key
 // while riding a vehicle
 // or other entity.
-comp VehicleJump = PlayerEvent("VehicleJump", false);
+comp VehicleJump = PlayerEvent("VehicleJump", "VehicleJump", false);
 // Executes code when a
 // player trades with a villager.
 // Cancellable.
-comp VillagerTrade = PlayerEvent("VillagerTrade", true);
+comp VillagerTrade = PlayerEvent("VillagerTrade", "VillagerTrade", true);
 // Executes code while
 // a player is walking.
 // Cancellable.
-comp Walk = PlayerEvent("Walk", true);
+comp Walk = PlayerEvent("Walk", "Walk", true);
 
 // Game Events
 // Executes code when a
 // beacon is activated.
-comp BeaconActivated = GameEvent("BeaconActivated", false);
+comp BeaconActivated = GameEvent("BeaconActivated", "BeaconActivated", false);
 // Executes code when
 // a bell is rung.
 // Cancellable.
-comp BellRing = GameEvent("BellRing", true);
+comp BellRing = GameEvent("BellRing", "BellRing", true);
 // Executes code when a
 // block is destroyed by fire.
 // Cancellable.
-comp BlockBurn = GameEvent("BlockBurn", true);
+comp BlockBurn = GameEvent("BlockBurn", "BlockBurn", true);
 // Executes code when a
 // block cooks an item.
-comp BlockCook = GameEvent("BlockCook", false);
+comp BlockCook = GameEvent("BlockCook", "BlockCook", false);
 // Executes code when a
 // block dispenses an item.
-comp BlockDispense = GameEvent("BlockDispense", false);
+comp BlockDispense = GameEvent("BlockDispense", "BlockDispense", false);
 // Executes code when a
 // block explodes.
-comp BlockExplode = GameEvent("BlockExplode", false);
+comp BlockExplode = GameEvent("BlockExplode", "BlockExplode", false);
 // Executes code when
 // a block fades.
-comp BlockFade = GameEvent("BlockFade", false);
+comp BlockFade = GameEvent("BlockFade", "BlockFade", false);
 // Executes code when
 // a block is fertilized.
 // Cancellable.
-comp BlockFertilize = GameEvent("BlockFertilize", true);
+comp BlockFertilize = GameEvent("BlockFertilize", "BlockFertilize", true);
 // Executes code when a block
 // is formed, typically through
 // natural means.
 // Cancellable.
-comp BlockForm = GameEvent("BlockForm", true);
+comp BlockForm = GameEvent("BlockForm", "BlockForm", true);
 // Executes code when a
 // block grows naturally.
 // Cancellable.
-comp BlockGrow = GameEvent("BlockGrow", true);
+comp BlockGrow = GameEvent("BlockGrow", "BlockGrow", true);
 // Executes code when
 // a block ignites.
 // Cancellable.
-comp BlockIgnite = GameEvent("BlockIgnite", true);
+comp BlockIgnite = GameEvent("BlockIgnite", "BlockIgnite", true);
 // Executes code when
 // a block moves.
-comp BlockMove = GameEvent("BlockMove", false);
+comp BlockMove = GameEvent("BlockMove", "BlockMove", false);
 // Executes code when a
 // block spreads.
 // Cancellable.
-comp BlockSpread = GameEvent("BlockSpread", true);
+comp BlockSpread = GameEvent("BlockSpread", "BlockSpread", true);
 // Executes code when
 // brewing completes.
-comp Brew = GameEvent("Brew", false);
+comp Brew = GameEvent("Brew", "Brew", false);
 // Executes code when a
 // campfire starts cooking.
-comp CampfireStart = GameEvent("CampfireStart", false);
+comp CampfireStart = GameEvent("CampfireStart", "CampfireStart", false);
 // Executes code when a cauldron's
 // level or contents changes.
 // Cancellable.
-comp CauldronChange = GameEvent("CauldronChange", true);
+comp CauldronChange = GameEvent("CauldronChange", "CauldronChange", true);
 // Executes code when
 // a chunk is loaded.
-comp ChunkLoad = GameEvent("ChunkLoad", false);
+comp ChunkLoad = GameEvent("ChunkLoad", "ChunkLoad", false);
 // Executes code when
 // a chunk is unloaded.
-comp ChunkUnload = GameEvent("ChunkUnload", false);
+comp ChunkUnload = GameEvent("ChunkUnload", "ChunkUnload", false);
 // Executes code when a
 // crafter crafts an item.
 // Cancellable.
-comp CrafterCraft = GameEvent("CrafterCraft", true);
+comp CrafterCraft = GameEvent("CrafterCraft", "CrafterCraft", true);
 // Executes code when a
 // liquid's level changes.
 // Cancellable.
-comp FluidLevelChange = GameEvent("FluidLevelChange", true);
+comp FluidLevelChange = GameEvent("FluidLevelChange", "FluidLevelChange", true);
 // Executes code when a
 // furnace consumes fuel.
 // Cancellable.
-comp FurnaceBurn = GameEvent("FurnaceBurn", true);
+comp FurnaceBurn = GameEvent("FurnaceBurn", "FurnaceBurn", true);
 // Executes code when a plot recovers
 // from a LagSlayer halt.
-comp LagSlayRecover = GameEvent("LagSlayRecover", false);
+comp LagSlayerRecover = GameEvent("LagSlayerRecover", "LagSlayRecover", false);
 // Executes code when
 // leaves decay.
-comp LeavesDecay = GameEvent("LeavesDecay", false);
+comp LeavesDecay = GameEvent("LeavesDecay", "LeavesDecay", false);
 // Executes code when soil
 // moisture changes.
 // Cancellable.
-comp MoistureChange = GameEvent("MoistureChange", true);
+comp MoistureChange = GameEvent("MoistureChange", "MoistureChange", true);
 // Executes code when a
 // note block plays a note.
-comp NotePlay = GameEvent("NotePlay", false);
+comp NotePlay = GameEvent("NotePlay", "NotePlay", false);
 // Executes code when
 // a piston extends.
 // Cancellable.
-comp PistonExtend = GameEvent("PistonExtend", true);
+comp PistonExtend = GameEvent("PistonExtend", "PistonExtend", true);
 // Executes code when
 // a piston retracts.
 // Cancellable.
-comp PistonRetract = GameEvent("PistonRetract", true);
+comp PistonRetract = GameEvent("PistonRetract", "PistonRetract", true);
 // Executes code when a plot no longer
 // has players and is shutting down.
-comp PlotShutdown = GameEvent("PlotShutdown", false);
+comp PlotShutdown = GameEvent("PlotShutdown", "PlotShutdown", false);
 // Executes code when a plot is
 // first started.
-comp PlotStartup = GameEvent("PlotStartup", false);
+comp PlotStartup = GameEvent("PlotStartup", "PlotStartup", false);
 // Executes code when a
 // redstone current changes.
-comp Redstone = GameEvent("Redstone", false);
+comp Redstone = GameEvent("Redstone", "Redstone", false);
 // Executes code when a
 // sculk catalyst blooms.
-comp SculkBloom = GameEvent("SculkBloom", false);
+comp SculkBloom = GameEvent("SculkBloom", "SculkBloom", false);
 // Executes code when a
 // sponge absorbs water.
 // Cancellable.
-comp SpongeAbsorb = GameEvent("SpongeAbsorb", true);
+comp SpongeAbsorb = GameEvent("SpongeAbsorb", "SpongeAbsorb", true);
 // Executes code when
 // TNT is ignited.
-comp TNTPrime = GameEvent("TNTPrime", false);
+comp TNTPrime = GameEvent("TNTPrime", "TNTPrime", false);
 // Executes code when a
 // vault changes its state.
-comp VaultChangeState = GameEvent("VaultChangeState", false);
+comp VaultChangeState = GameEvent("VaultChangeState", "VaultChangeState", false);
 // Executes code when a
 // vault displays an item.
-comp VaultDisplayItem = GameEvent("VaultDisplayItem", false);
+comp VaultDisplayItem = GameEvent("VaultDisplayItem", "VaultDisplayItem", false);
