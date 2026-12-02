@@ -3,6 +3,17 @@
 Programs that verify the compiler's DiamondFire output on a real plot: the
 things the action dump and Hypercube's source cannot settle on their own.
 
+
+## Benchmark: `bench.fl`
+
+Compares `df.Big`, `df.F64`, `df.F32` and "+1 clicker nums" (`clicker_num.fl`: whole numbers as a list of 3-digit pieces) with `DfNum` for add, multiply, divide, compare and `pow(x, 50)`.
+
+```bash
+cargo run -p flang -- build plot-tests/bench.fl --place
+```
+
+Type `@bench` in chat (`@bench small` or `@bench large` for 50 or 1000 operations per batch). Each operation is timed with `df.micros()` (DF's *Microseconds Since Startup*, with nanosecond decimals) in batches of one tick each, separated by waits. An empty loop is timed and subtracted. Each type is shown as a multiple of DfNum's time ("Big 117×"), with its own µs per operation.
+
 ## `selftest.fl`
 
 ```bash
@@ -50,3 +61,43 @@ The two failures were test problems, now fixed:
 - **sneak:** DF fires the Sneak event *before* the player's sneaking state
   changes, so `is_sneaking()` is false inside it. The check now waits a tick,
   and the stdlib documents this.
+
+### 2026-12-02 (second run): 64 passed, 3 failed
+
+- New math, movement and boss bar checks passed: `floor`/`ceil`/`round` (half rounds up), `abs`, `min`, `max`, `clamp`, `pow`, `root`, `launch_forward`, walk speed, boss bar.
+- `log(1000, 10)` is 2.999 and `log(10^12, 10)` is 11.999: DF truncates the double result to 3 decimals. `df.log10_floor` corrects for it; the self-test now checks both.
+- A spawned process did not receive its argument: Start Process's *Local Variables: Copy* copies `local`-scope variables, not line variables. Processes now take parameters like functions (the Start Process chest), and copy them on entry because a variable argument arrives as a reference.
+
+### Pending (not yet run in game)
+
+- `df.F64` and `df.F32` bit patterns in `auto_float` (these also check DF's 64-bit Bitwise behaviour and raw number literals).
+- `df.Big` checks in `auto_big`, and a per-player `df.Big` variable in `auto_storage`. Expected digits for `1.15^1000` come from a Python model of DF numbers (3 decimals, truncating multiply and divide, truncated logarithms) with the same algorithm.
+- Spawned process arguments, now passed through the Start Process chest.
+
+### Benchmark, 2026-12-02 (`@bench large`: 1000 operations × 5 batches, private node)
+
+µs per operation, empty loop subtracted; × is the multiple of DfNum's time.
+
+| operation | DfNum | Big | F64 | F32 | +1 clicker (≈1.5e30) |
+|---|---|---|---|---|---|
+| add | 0.07 | 8.64 (122×) | 9.84 (139×) | 11.06 (157×) | 3.37 (48×) |
+| multiply | 0.18 | 6.96 (38×) | 11.57 (64×) | 11.40 (63×) | 16.12 (89×, by 1001) |
+| divide | 0.19 | 7.12 (37×) | 23.82 (123×) | 8.87 (46×) | 14.70 (76×, by 1001) |
+| compare | 0.12 | 14.43 (121×) | 2.03 (17×) | 2.24 (19×) | 2.37 (20×) |
+| pow(x, 50) | 0.14 | 78.16 (562×) | 104.4 (751×) | 86.69 (623×) | 85.2 (613×, 2^50) |
+
+Against the block counts from `scripts/float_check` this is about 0.09 to 0.13 µs per block run for the float and list code, and about 0.16 µs for `Big`.
+
+### Benchmark after the `Big` speed-ups (same day, `@bench large`)
+
+Direct comparison, and no digit search after add, multiply and divide (identical results, checked with `scripts/float_check/check_big.py`).
+
+| `Big`, µs per operation | before | after | time saved | speed-up |
+|---|---|---|---|---|
+| add | 8.64 | 5.97 | 31 % | 1.45× |
+| multiply | 6.96 | 3.25 | 53 % | 2.14× |
+| divide | 7.12 | 3.45 | 52 % | 2.06× |
+| compare | 14.43 | 1.55 | 89 % | 9.3× |
+| pow(x, 50) | 78.16 | 42.13 | 46 % | 1.86× |
+
+Unchanged types moved between the two runs too (F32 add +11 %, +1 clicker add +72 %), so differences under about 20 % are within run-to-run noise.

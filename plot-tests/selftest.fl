@@ -29,7 +29,7 @@ comp expected = df.Game(DfString) { name = "selftest.expected" };
 // Name of the manual check in progress.
 comp current = df.Game(DfString) { name = "selftest.current" };
 
-comp LAST = 9;
+comp LAST = 12;
 
 fn pass(name: DfString) {
     passed.add(1);
@@ -142,6 +142,74 @@ fn auto_functions() {
     check_num("early return (fallthrough)", clamp(rt(4), 0, 10), 4);
 }
 
+fn auto_math() {
+    let seven = rt(7);
+    check_num("floor", df.floor(seven / 2), 3);
+    check_num("ceil", df.ceil(seven / 2), 4);
+    check_num("round half up", df.round(seven / 2), 4);
+    check_num("abs", df.abs(seven - 10), 3);
+    check_num("min", df.min(seven, 3), 3);
+    check_num("max", df.max(seven, 3), 7);
+    check_num("clamp", df.clamp(seven, 2, 4), 4);
+    check_num("pow", df.pow(seven, 2), 49);
+    check_num("square root", df.root(rt(49), 2), 7);
+    // DF truncates the double logarithm to 3 decimals, so exact powers of the
+    // base can come out just below the whole number (seen 2026-12-02).
+    check_num("log10 of 1000 is truncated to 2.999", df.log(rt(1000), 10), 2.999);
+    check_num("log2 of 1024", df.log(rt(1024), 2), 10);
+    check_num("log10_floor of 1000", df.log10_floor(rt(1000)), 3);
+    check_num("log10_floor of 10^12", df.log10_floor(rt(1000000) * rt(1000000)), 12);
+    check_num("log10_floor of 999.999", df.log10_floor(rt(1000) - 0.001), 2);
+    check_num("log10_floor of 0.05", df.log10_floor(rt(1) / 20), -2);
+}
+
+// Checks a Big's normalized fields: value = m * 10^(e - 5).
+fn check_big(name: DfString, got: df.Big, m: DfNum, e: DfNum) {
+    if got.m == m && got.e == e { pass(name); } else { fail(name, "got m={got.m} e={got.e}, expected m={m} e={e}"); }
+}
+
+fn auto_big() {
+    check_big("big from a whole number", df.big(rt(1000)), 100000, 3);
+    check_big("big from a fraction", df.big(rt(1) / 20), 500000, -2);
+    check_big("big add", df.big(rt(7)).add(df.big(rt(5))), 120000, 1);
+    check_big("big subtract to negative", df.big(rt(5)).sub(df.big(rt(7))), -200000, 0);
+    check_big("big multiply past DfNum", df.big_sci(1.5, rt(30)).mul(df.big_sci(2, rt(40))), 300000, 70);
+    check_big("big divide rounds the 6th digit", df.big(rt(2)).div(df.big(rt(3))), 666667, -1);
+    check_big("big power", df.big(rt(2)).pow(rt(10)), 102400, 3);
+    // Expected digits from a model of DF numbers (exact: 4.98701e60).
+    check_big("big 1.15^1000", df.big(1.15).pow(rt(1000)), 499061, 60);
+    let tiny = df.big(rt(1));
+    let huge = df.big_sci(1, rt(20));
+    check("big adding a much smaller value changes nothing", huge.add(tiny).eq(huge));
+    check("big x - x is zero", huge.sub(huge).is_zero());
+    check("big compare by exponent", df.big_sci(1, rt(30)).gt(df.big_sci(9, rt(29))));
+    check("big compare negatives", df.big(rt(-5)).lt(df.big(rt(-2))));
+    check_num("big to_num", df.big_sci(1.5, rt(3)).to_num(), 1500);
+    check_text("big display, small", df.big(rt(123456)).display(), "123456");
+    check_text("big display, large", df.big_sci(1.23456, rt(57)).display(), "1.234e57");
+}
+
+// IEEE bit patterns are compared as raw DF values (expected values from
+// Python's IEEE doubles and floats).
+fn auto_float() {
+    check_num("f64 from 1", df.f64(rt(1)).bits, @df_raw(4607182418800017408));
+    check_num("f64 from 0.1", df.f64(rt(1) / 10).bits, @df_raw(4591870180066957722));
+    check_num("f64 0.1 + 0.2 is not 0.3", df.f64(rt(1) / 10).add(df.f64(rt(2) / 10)).bits, @df_raw(4599075939470750516));
+    check_num("f64 1 / 3", df.f64(rt(1)).div(df.f64(rt(3))).bits, @df_raw(4599676419421066581));
+    check_num("f64 negative product", df.f64(rt(-5) / 2).mul(df.f64(rt(4))).bits, @df_raw(-4601552919265804288));
+    check_num("f64 overflow to infinity", df.f64_bits(@df_raw(9094988921128908188)).mul(df.f64_bits(@df_raw(4756540486875873280))).bits, @df_raw(9218868437227405312));
+    check("f64 NaN is not equal to itself", !df.f64(rt(0)).div(df.f64(rt(0))).eq(df.f64(rt(0)).div(df.f64(rt(0)))));
+    check("f64 -0 equals +0", df.f64(rt(0)).neg().eq(df.f64(rt(0))));
+    check("f64 compare negatives", df.f64(rt(-5)).lt(df.f64(rt(-2))));
+    check_num("f64 to_num", df.f64(rt(3) / 2).mul(df.f64(rt(2))).to_num(), 3);
+    check_text("f64 display, small", df.f64(rt(1)).div(df.f64(rt(3))).display(), "0.333");
+    check_text("f64 display, large", df.f64(rt(2)).pow(rt(100)).display(), "1.267e30");
+    check_num("f32 from 0.1", df.f32(rt(1) / 10).bits, @df_raw(1036831949));
+    check_num("f32 0.1 + 0.2 is 0.3", df.f32(rt(1) / 10).add(df.f32(rt(2) / 10)).bits, @df_raw(1050253722));
+    check_num("f32 1 / 3", df.f32(rt(1)).div(df.f32(rt(3))).bits, @df_raw(1051372203));
+    check_num("f32 rounds 2^24 + 1", df.f32(rt(16777217)).bits, @df_raw(1266679808));
+}
+
 fn auto_text() {
     let n = rt(3);
     let s: DfString = "n={n}";
@@ -156,6 +224,7 @@ fn auto_text() {
 }
 
 comp score = df.Game(DfNum) { name = "selftest.score" };
+comp bank = df.PerPlayer(df.Big) { name = "selftest.bank", saved = false };
 comp coins = df.PerPlayer(DfNum) { name = "selftest.coins", saved = false };
 
 fn auto_storage(p: df.Player) {
@@ -167,6 +236,11 @@ fn auto_storage(p: df.Player) {
     coins.set(p, 5);
     coins.add(p, 2);
     check_num("per-player variable", coins.get(p), 7);
+
+    // A struct variable is one DF variable per field (bank.m, bank.e).
+    bank.set(p, df.big_sci(2, rt(40)));
+    bank.set(p, bank.get(p).mul(df.big(rt(3))));
+    check_big("per-player Big variable", bank.get(p), 600000, 40);
 
     // A variable name built at runtime must resolve %var(...) when the
     // variable is written: write "selftest.dyn.<k>" with k = 1, then read
@@ -190,14 +264,34 @@ fn auto_players(p: df.Player) {
     check("you are not sneaking", !p.is_sneaking());
 }
 
+comp spawned = df.Game(DfNum) { name = "selftest.spawned" };
+
+// Runs as a process: waits, then reports the value it was given.
+fn report_later(value: DfNum) {
+    df.wait(2);
+    spawned.set(value);
+}
+
+fn auto_processes() {
+    spawned.set(0);
+    df.spawn(report_later, rt(5));
+    check_num("spawn does not wait for the process", spawned.get(), 0);
+    df.wait(5);
+    check_num("spawned process ran with its argument", spawned.get(), 5);
+}
+
 fn run_auto(p: df.Player) {
     df.broadcast("<yellow>— automatic checks —");
     auto_numbers();
     auto_control();
     auto_functions();
+    auto_math();
+    auto_big();
+    auto_float();
     auto_text();
     auto_storage(p);
     auto_players(p);
+    auto_processes();
 }
 
 // ---- manual checks --------------------------------------------------------------
@@ -210,13 +304,13 @@ fn new_code() -> DfString {
     text
 }
 
-inline fn ask(p: df.Player, name: DfString, question: DfStyled) {
+fn ask(p: df.Player, name: DfString, question: DfStyled) {
     current.set(name);
     expected.set("");
     p.send("<aqua>? {name}:</aqua> {question} <gray>(@lgtm / @no <what you saw>)");
 }
 
-inline fn ask_code(p: df.Player, name: DfString, where: DfStyled) {
+fn ask_code(p: df.Player, name: DfString, where: DfStyled) {
     current.set(name);
     p.send("<aqua>? {name}:</aqua> type @ followed by the code {where}");
 }
@@ -253,6 +347,15 @@ fn show_step(p: df.Player) {
         p.launch_up(10);
         ask(p, "launch up", "Were you launched upward?");
     } else if s == 9 {
+        p.launch_forward(15);
+        ask(p, "launch forward", "Were you launched in the direction you were looking?");
+    } else if s == 10 {
+        p.set_walk_speed(0.03);
+        ask(p, "walk speed", "Walk around: are you much slower than normal? (it resets after you answer)");
+    } else if s == 11 {
+        p.boss_bar("<aqua>Oxygen", 30, 100, 1);
+        ask(p, "boss bar", "Is there an \"Oxygen\" boss bar about one third full?");
+    } else if s == 12 {
         p.send("<gray>counting down…");
         for i in 0..3 {
             p.send("<yellow>{3 - i}");
@@ -266,6 +369,9 @@ fn show_step(p: df.Player) {
 }
 
 fn next_step(p: df.Player) {
+    // Undo what the previous manual check changed.
+    p.set_walk_speed(0.1);
+    p.remove_boss_bar(1);
     step.add(1);
     show_step(p);
 }

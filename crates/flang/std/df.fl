@@ -101,6 +101,62 @@ comp Player = struct {
         reset_selection();
     }
 
+    // Adds velocity along where the player is looking (pitch and yaw):
+    // `power / 10` blocks per tick, like `launch_up` (Hypercube
+    // LaunchPlayerForwardAction). A negative power launches backward.
+    inline fn launch_forward(self: Player, power: DfNum) {
+        self.select();
+        @dfir player_action "LaunchFwd" args(power) tags("Add to Current Velocity" = "True", "Launch Axis" = "Pitch and Yaw");
+        reset_selection();
+    }
+    // Like `launch_forward`, but horizontal only (yaw).
+    inline fn launch_forward_flat(self: Player, power: DfNum) {
+        self.select();
+        @dfir player_action "LaunchFwd" args(power) tags("Add to Current Velocity" = "True", "Launch Axis" = "Yaw Only");
+        reset_selection();
+    }
+    // Replaces the player's velocity (blocks per tick).
+    inline fn set_velocity(self: Player, velocity: DfVector) {
+        self.select();
+        @dfir player_action "SetVelocity" args(velocity) tags("Add to Current Velocity" = "False");
+        reset_selection();
+    }
+    // Still on the plot; a per-player process loops `while p.is_on_plot()`.
+    inline fn is_on_plot(self: Player) -> bool {
+        @dfir if_game "HasPlayer" args(self.uuid)
+    }
+    // In water or lava.
+    inline fn is_swimming(self: Player) -> bool {
+        self.select();
+        let value = @dfir if_player "IsSwimming" target "Selection";
+        reset_selection();
+        value
+    }
+    // The walking speed attribute (vanilla default 0.1).
+    inline fn set_walk_speed(self: Player, value: DfNum) {
+        self.select();
+        @dfir player_action "MovementAttribute" args(value) tags("Attribute" = "Walking speed", "Value Type" = "Direct");
+        reset_selection();
+    }
+    // The water movement efficiency attribute: 0 (vanilla) to 1 (moves as
+    // fast in water as on land, like Depth Strider III).
+    inline fn set_water_movement(self: Player, value: DfNum) {
+        self.select();
+        @dfir player_action "MovementAttribute" args(value) tags("Attribute" = "Water movement efficiency", "Value Type" = "Direct");
+        reset_selection();
+    }
+    // Shows or updates boss bar `slot` (1-9) as `current / max`.
+    inline fn boss_bar(self: Player, title: DfStyled, current: DfNum, max: DfNum, slot: DfNum) {
+        self.select();
+        @dfir player_action "SetBossBar" args(title, current, max, slot) tags(..default);
+        reset_selection();
+    }
+    inline fn remove_boss_bar(self: Player, slot: DfNum) {
+        self.select();
+        @dfir player_action "RemoveBossBar" args(slot);
+        reset_selection();
+    }
+
     inline fn health(self: Player) -> DfNum {
         self.select();
         let value = @dfir game_value "Current Health" target "Selection";
@@ -185,11 +241,51 @@ inline fn wait_seconds(seconds: DfNum) {
 }
 
 // A random whole number between `min` and `max`, inclusive.
+// Runs `f(args...)` as a DiamondFire process (Question 087): the caller
+// continues immediately, and the process keeps the caller's targets. Loop in
+// the process with `while` and `wait` for periodic work, such as a per-player
+// loop started on Join. `f` must be an ordinary (not `inline`) function
+// returning unit.
+comp spawn = @builtin("spawn");
+
 inline fn random(min: DfNum, max: DfNum) -> DfNum {
     @dfir set_var "RandomNumber" args(@out(DfNum), min, max) tags(..default)
 }
 
 inline fn timestamp() -> DfNum { @dfir game_value "Timestamp" }
+// Microseconds since the first player joined the plot; the 3 decimals are
+// nanoseconds (Hypercube RuntimeMicrosValue). For timing code.
+inline fn micros() -> DfNum { @dfir game_value "Microseconds Since Startup" }
+// Percentage of the plot's CPU budget in use right now; can exceed 100.
+inline fn cpu_usage() -> DfNum { @dfir game_value "CPU Usage" }
+
+// ---- math ---------------------------------------------------------------------
+//
+// DF numbers have exactly 3 decimal places and wrap around silently past about
+// 9.2e15; `a * b` already wraps once a * b passes about 9.2e12 (Question 083).
+
+inline fn abs(x: DfNum) -> DfNum { @dfir set_var "AbsoluteValue" args(@out(DfNum), x) }
+inline fn min(a: DfNum, b: DfNum) -> DfNum { @dfir set_var "MinNumber" args(@out(DfNum), a, b) }
+inline fn max(a: DfNum, b: DfNum) -> DfNum { @dfir set_var "MaxNumber" args(@out(DfNum), a, b) }
+inline fn clamp(x: DfNum, low: DfNum, high: DfNum) -> DfNum { @dfir set_var "ClampNumber" args(@out(DfNum), x, low, high) }
+// `x` to the power `exponent`.
+inline fn pow(x: DfNum, exponent: DfNum) -> DfNum { @dfir set_var "Exponent" args(@out(DfNum), x, exponent) }
+// Logarithm of `x` in `base`; 0 when undefined (x <= 0).
+inline fn log(x: DfNum, base: DfNum) -> DfNum { @dfir set_var "Logarithm" args(@out(DfNum), x, base) }
+// The `index`-th root of `x` (2 for the square root).
+// The exponent of `x` in scientific notation: the largest whole `e` with
+// 10^e <= x, for x > 0. `log` alone is not enough: DF truncates the double
+// result to 3 decimals, so `log(1000, 10)` is 2.999 (self-test, 2026-12-02).
+fn log10_floor(x: DfNum) -> DfNum {
+    let mut e = floor(log(x, 10));
+    if pow(10, e + 1) <= x { e += 1; }
+    if pow(10, e) > x { e -= 1; }
+    e
+}
+inline fn root(x: DfNum, index: DfNum) -> DfNum { @dfir set_var "Root" args(@out(DfNum), x, index) }
+inline fn floor(x: DfNum) -> DfNum { @dfir set_var "RoundNumber" args(@out(DfNum), x) tags("Round Mode" = "Floor") }
+inline fn ceil(x: DfNum) -> DfNum { @dfir set_var "RoundNumber" args(@out(DfNum), x) tags("Round Mode" = "Ceiling") }
+inline fn round(x: DfNum) -> DfNum { @dfir set_var "RoundNumber" args(@out(DfNum), x) tags("Round Mode" = "Nearest") }
 
 // Print to the plot's debug log (Question 063's debug channel, provisionally).
 // Text tests (case-sensitive).
@@ -204,6 +300,182 @@ inline fn contains(text: DfString, part: DfString) -> bool {
 }
 
 inline fn debug(message: DfStyled) { @dfir control "PrintDebug" args(message); }
+
+// ---- big numbers (Question 083) ---------------------------------------------
+//
+// A number of any size with 6 significant digits, for values beyond DfNum's
+// range (about 9.2e15, and products past about 9.2e12).
+//
+// value = m * 10^(e - 5), where the whole number |m| is in [100000, 999999],
+// so `e` is the scientific exponent: 1.23456e57 is `Big { m = 123456, e = 57 }`.
+// Zero has m = 0 and a very negative e. Every operation returns a
+// normalized value, so equal numbers have equal fields.
+//
+// Build one with `df.big(x)` or `df.big_sci(1.5, 30)` (1.5e30).
+comp Big = struct {
+    m: DfNum,
+    e: DfNum,
+
+    fn add(self: Self, other: Self) -> Self {
+        if self.e >= other.e { big_add_sorted(self, other) } else { big_add_sorted(other, self) }
+    }
+    fn sub(self: Self, other: Self) -> Self { self.add(other.neg()) }
+    // The product of two mantissas has 11 or 12 digits, so no digit search is needed.
+    fn mul(self: Self, other: Self) -> Self {
+        let p = self.m * other.m;
+        if p == 0 { big_parts(0, BIG_ZERO_E) } else { big_fit(p / 100000, self.e + other.e) }
+    }
+    // Division by zero stops the code line (DF's own behaviour).
+    fn div(self: Self, other: Self) -> Self {
+        // Scale the dividend so the quotient keeps 6 digits: m1 * 10^6 < 10^12.
+        let q = self.m * 1000000 / other.m;
+        if q == 0 { big_parts(0, BIG_ZERO_E) } else { big_fit(q, self.e - other.e - 1) }
+    }
+    inline fn neg(self: Self) -> Self { big_parts(0 - self.m, self.e) }
+    // (The method names `abs` and `pow` hide the DfNum functions inside this
+    // struct, so those bodies live in `big_abs` and `big_pow` below.)
+    inline fn abs(self: Self) -> Self { big_abs(self) }
+    // `self` to a whole-number power (fractions of `n` are dropped), by
+    // repeated squaring. Each squaring doubles the relative error, so the
+    // result is within about 0.1 % at n = 1000 and 0.25 % at n = 2500 (the
+    // same every time for the same inputs). Other operations keep 6 digits.
+    inline fn pow(self: Self, n: DfNum) -> Self { big_pow(self, n) }
+
+    fn is_zero(self: Self) -> bool { self.m == 0 }
+    fn is_negative(self: Self) -> bool { self.m < 0 }
+    fn eq(self: Self, other: Self) -> bool { self.m == other.m && self.e == other.e }
+    inline fn lt(self: Self, other: Self) -> bool { big_cmp(self, other) < 0 }
+    inline fn le(self: Self, other: Self) -> bool { big_cmp(self, other) <= 0 }
+    inline fn gt(self: Self, other: Self) -> bool { big_cmp(self, other) > 0 }
+    inline fn ge(self: Self, other: Self) -> bool { big_cmp(self, other) >= 0 }
+
+    // The value as a DfNum: exact to 3 decimals while it fits (|value| below
+    // about 9.2e15); smaller than 0.001 gives 0.
+    inline fn to_num(self: Self) -> DfNum { big_to_num(self) }
+
+    // "123456.7" below a million, "1.234e57" from there on (DF shows 3
+    // decimals of the mantissa).
+    fn display(self: Self) -> DfString {
+        let text: DfString = if self.m == 0 {
+            "0"
+        } else if self.e < 6 && self.e > -3 {
+            "{self.to_num()}"
+        } else {
+            "{self.m / 100000}e{self.e}"
+        };
+        text
+    }
+};
+
+// `e` of zero: far below any real exponent, so adding zero keeps the other side.
+comp BIG_ZERO_E: DfNum = -1000000000;
+
+inline fn big_parts(m: DfNum, e: DfNum) -> Big { Big { m = m, e = e } }
+
+// A DfNum as a Big.
+fn big(x: DfNum) -> Big { big_normalize(x, 5) }
+// `mantissa * 10^exponent`, for values a DfNum cannot hold: `big_sci(1.5, 30)`.
+fn big_sci(mantissa: DfNum, exponent: DfNum) -> Big { big_normalize(mantissa, exponent + 5) }
+
+// The Big equal to `m * 10^(e - 5)`, for any DfNum `m`.
+fn big_normalize(m: DfNum, e: DfNum) -> Big {
+    if m == 0 {
+        big_parts(0, BIG_ZERO_E)
+    } else {
+        let mut shift = log10_floor(abs(m)) - 5;
+        let mut n = m;
+        if shift > 0 { n = m / pow(10, shift); }
+        if shift < 0 { n = m * pow(10, 0 - shift); }
+        // Round to 6 digits. Rounding (not truncating) keeps the errors of
+        // repeated operations from all leaning the same way, which matters
+        // for `pow` (checked against a model of DF numbers: within about
+        // 0.07 % for 1.15^1000).
+        n = round(n);
+        if abs(n) >= 1000000 {
+            n = round(n / 10);
+            shift += 1;
+        }
+        big_parts(n, e + shift)
+    }
+}
+
+fn big_abs(x: Big) -> Big { big_parts(abs(x.m), x.e) }
+
+fn big_pow(x: Big, n: DfNum) -> Big {
+    let mut base = x;
+    let mut k = floor(abs(n));
+    let mut result = big(1);
+    while k > 0 {
+        if k % 2 == 1 { result = result.mul(base); }
+        base = base.mul(base);
+        k = floor(k / 2);
+    }
+    if n < 0 { big(1).div(result) } else { result }
+}
+
+fn big_to_num(x: Big) -> DfNum {
+    if x.m == 0 || x.e < -3 {
+        0
+    } else if x.e >= 5 {
+        x.m * pow(10, x.e - 5)
+    } else {
+        x.m / pow(10, 5 - x.e)
+    }
+}
+
+// Adds two Bigs, `hi` having the larger exponent.
+fn big_add_sorted(hi: Big, lo: Big) -> Big {
+    let gap = hi.e - lo.e;
+    // More than 6 digits apart, `lo` is below the precision of `hi`.
+    if gap > 6 {
+        hi
+    } else {
+        // The exact sum, in units of `lo`.
+        let unit = pow(10, gap);
+        let s = hi.m * unit + lo.m;
+        if abs(s) >= 100000 * unit {
+            // At least as many digits as `hi`: one more at most, no search needed.
+            big_fit(s / unit, hi.e)
+        } else {
+            // Cancellation (signs differ): digits were lost, so search.
+            big_normalize(s, lo.e)
+        }
+    }
+}
+
+// The Big `m * 10^(e - 5)` for 10^5 <= |m| < 10^7: rounds `m` to 6 digits.
+// Same result as `big_normalize`, without its digit search.
+inline fn big_fit(m: DfNum, e: DfNum) -> Big {
+    let mut n = m;
+    let mut x = e;
+    if abs(n) >= 1000000 {
+        n = n / 10;
+        x += 1;
+    }
+    n = round(n);
+    if abs(n) >= 1000000 {
+        n = round(n / 10);
+        x += 1;
+    }
+    big_parts(n, x)
+}
+
+// -1, 0 or 1. Mantissas are normalized, so for the same sign the exponent
+// decides first; zero's exponent is BIG_ZERO_E.
+fn big_cmp(a: Big, b: Big) -> DfNum {
+    let mut c: DfNum = 0;
+    if a.e == b.e {
+        if a.m < b.m { c = -1; } else if a.m > b.m { c = 1; }
+    } else if a.m > 0 && b.m > 0 {
+        c = if a.e < b.e { -1 } else { 1 };
+    } else if a.m < 0 && b.m < 0 {
+        c = if a.e < b.e { 1 } else { -1 };
+    } else {
+        // Different signs, or one is zero.
+        c = if a.m < b.m { -1 } else { 1 };
+    }
+    c
+}
 
 // ---- storage handles (Question 071) -----------------------------------------
 //
@@ -306,6 +578,931 @@ comp GameEvent = comp fn(comp name: str, comp cancellable: bool) -> type {
             @dfir game_action "CancelEvent";
         }
     }
+}
+
+// ---- IEEE 754 binary floating point: F64 and F32 -------------------------------
+//
+// Software floats on DiamondFire, ported from Berkeley SoftFloat 3e
+// (John Hauser): round to nearest, ties to even; NaNs, infinities, signed
+// zeros and subnormals; no exception flags. Every NaN result is the canonical
+// quiet NaN. Experimental: a library type for measuring the cost of floats on
+// DF (Question 083 keeps what ordinary `f32`/`f64` mean on DF open).
+//
+// A float's bit pattern lives in the *raw* 64-bit integer of one DF number
+// (Hypercube's `DecimalNumber` stores thousandths in a `long`), so `bits`
+// reads as a meaningless decimal in game. Code in this section works on raw
+// integers: `@df_raw(1)` is the integer 1, DF's `+`, `-` and comparisons are
+// exact (wrapping) 64-bit integer operations on raw values, and the 64-bit
+// mode of DF's Bitwise action does the bit work.
+//
+// Only multiplication and division need care, because DF computes
+// `raw_a * raw_b / 1000` and `raw_a * 1000 / raw_b`. With `y` an ordinary
+// DF number holding a whole number (raw `1000 * y`):
+//   raw `x` * `y`  is the raw product x*y, exact while x*y < about 9.2e15;
+//   raw `x` / `y`  is the raw quotient floor(x / y), exact while x < 9.2e15.
+// `x * 1000` turns a raw integer below 9.2e12 into such an ordinary number,
+// and `v / 1000` turns one back.
+
+// -- 64-bit bitwise operations on raw values (shift distances are raw too) --
+
+inline fn raw_and(a: DfNum, b: DfNum) -> DfNum { @dfir set_var "Bitwise" args(@out(DfNum), a, b) tags("Operator" = "&", "Bit Precision" = "64-bit") }
+inline fn raw_or(a: DfNum, b: DfNum) -> DfNum { @dfir set_var "Bitwise" args(@out(DfNum), a, b) tags("Operator" = "|", "Bit Precision" = "64-bit") }
+inline fn raw_xor(a: DfNum, b: DfNum) -> DfNum { @dfir set_var "Bitwise" args(@out(DfNum), a, b) tags("Operator" = "^", "Bit Precision" = "64-bit") }
+inline fn raw_shl(a: DfNum, dist: DfNum) -> DfNum { @dfir set_var "Bitwise" args(@out(DfNum), a, dist) tags("Operator" = "<<", "Bit Precision" = "64-bit") }
+// Arithmetic (sign-extending) right shift.
+inline fn raw_shr(a: DfNum, dist: DfNum) -> DfNum { @dfir set_var "Bitwise" args(@out(DfNum), a, dist) tags("Operator" = ">>", "Bit Precision" = "64-bit") }
+// Logical right shift.
+inline fn raw_ushr(a: DfNum, dist: DfNum) -> DfNum { @dfir set_var "Bitwise" args(@out(DfNum), a, dist) tags("Operator" = ">>>", "Bit Precision" = "64-bit") }
+// Raw 1 when `x` is not 0, else 0.
+inline fn raw_nz(x: DfNum) -> DfNum { if x != 0 { RAW_1 } else { 0 } }
+
+comp RAW_1: DfNum = @df_raw(1);
+comp RAW_2: DfNum = @df_raw(2);
+comp RAW_7: DfNum = @df_raw(7);
+comp RAW_8: DfNum = @df_raw(8);
+comp RAW_9: DfNum = @df_raw(9);
+comp RAW_10: DfNum = @df_raw(10);
+comp RAW_11: DfNum = @df_raw(11);
+comp RAW_17: DfNum = @df_raw(17);
+comp RAW_23: DfNum = @df_raw(23);
+comp RAW_26: DfNum = @df_raw(26);
+comp RAW_29: DfNum = @df_raw(29);
+comp RAW_31: DfNum = @df_raw(31);
+comp RAW_32: DfNum = @df_raw(32);
+comp RAW_40: DfNum = @df_raw(40);
+comp RAW_43: DfNum = @df_raw(43);
+comp RAW_52: DfNum = @df_raw(52);
+comp RAW_63: DfNum = @df_raw(63);
+comp RAW_2P26_M1: DfNum = @df_raw(67108863);
+comp RAW_2P43_M1: DfNum = @df_raw(8796093022207);
+comp RAW_MIN: DfNum = @df_raw(-9223372036854775808);
+comp RAW_MAX: DfNum = @df_raw(9223372036854775807);
+
+// Leading zero bits of a raw `x`, for 0 < x < 2^63.
+fn raw_clz(x: DfNum) -> DfNum {
+    let mut n = RAW_1;
+    let mut v = x;
+    if v < @df_raw(2147483648) { n += RAW_32; v = raw_shl(v, RAW_32); }
+    if v < @df_raw(140737488355328) { n += @df_raw(16); v = raw_shl(v, @df_raw(16)); }
+    if v < @df_raw(36028797018963968) { n += RAW_8; v = raw_shl(v, RAW_8); }
+    if v < @df_raw(576460752303423488) { n += @df_raw(4); v = raw_shl(v, @df_raw(4)); }
+    if v < @df_raw(2305843009213693952) { n += RAW_2; v = raw_shl(v, RAW_2); }
+    if v < @df_raw(4611686018427387904) { n += RAW_1; }
+    n
+}
+
+// `a >>> dist`, with bit 0 set if any 1 bit was shifted out (SoftFloat's
+// shiftRightJam64), for raw 0 < dist.
+fn raw_jam(a: DfNum, dist: DfNum) -> DfNum {
+    if dist < RAW_63 {
+        raw_or(raw_ushr(a, dist), raw_nz(raw_shl(a, raw_and(0 - dist, RAW_63))))
+    } else {
+        raw_nz(a)
+    }
+}
+
+// As `raw_jam` for raw 0 < dist < 64 (SoftFloat's shortShiftRightJam64).
+fn raw_short_jam(a: DfNum, dist: DfNum) -> DfNum {
+    raw_or(raw_ushr(a, dist), raw_nz(raw_and(a, raw_shl(RAW_1, dist) - RAW_1)))
+}
+
+// ---- F64 -------------------------------------------------------------------
+
+comp F64_FRAC: DfNum = @df_raw(4503599627370495);
+comp F64_HIDDEN: DfNum = @df_raw(4503599627370496);
+comp F64_2P53: DfNum = @df_raw(9007199254740992);
+comp F64_2P61: DfNum = @df_raw(2305843009213693952);
+comp F64_2P62: DfNum = @df_raw(4611686018427387904);
+comp F64_INF: DfNum = @df_raw(9218868437227405312);
+comp F64_NAN: DfNum = @df_raw(9221120237041090560);
+comp F64_EXP_MAX: DfNum = @df_raw(2047);
+comp F64_ONE: DfNum = @df_raw(4607182418800017408);
+comp F64_TEN: DfNum = @df_raw(4621819117588971520);
+comp F64_THOUSAND: DfNum = @df_raw(4652007308841189376);
+
+// A 64-bit IEEE 754 float. `bits` is the bit pattern as a raw DF value.
+comp F64 = struct {
+    bits: DfNum,
+
+    inline fn add(self: Self, other: Self) -> Self { F64 { bits = f64_add(self.bits, other.bits) } }
+    inline fn sub(self: Self, other: Self) -> Self { F64 { bits = f64_add(self.bits, raw_xor(other.bits, RAW_MIN)) } }
+    inline fn mul(self: Self, other: Self) -> Self { F64 { bits = f64_mul(self.bits, other.bits) } }
+    inline fn div(self: Self, other: Self) -> Self { F64 { bits = f64_div(self.bits, other.bits) } }
+    inline fn neg(self: Self) -> Self { F64 { bits = raw_xor(self.bits, RAW_MIN) } }
+    inline fn abs(self: Self) -> Self { F64 { bits = raw_and(self.bits, RAW_MAX) } }
+    // To a whole-number power, by repeated squaring (not correctly rounded).
+    inline fn pow(self: Self, n: DfNum) -> Self { F64 { bits = f64_powi(self.bits, n) } }
+
+    inline fn is_nan(self: Self) -> bool { raw_and(self.bits, RAW_MAX) > F64_INF }
+    // IEEE comparisons: false whenever a NaN is involved; -0 equals +0.
+    inline fn eq(self: Self, other: Self) -> bool { f64_cmp(self.bits, other.bits) == 0 }
+    inline fn lt(self: Self, other: Self) -> bool { f64_cmp(self.bits, other.bits) == -1 }
+    inline fn le(self: Self, other: Self) -> bool { float_le(f64_cmp(self.bits, other.bits)) }
+    inline fn gt(self: Self, other: Self) -> bool { f64_cmp(self.bits, other.bits) == 1 }
+    inline fn ge(self: Self, other: Self) -> bool { float_le(0 - f64_cmp(self.bits, other.bits)) }
+
+    // The value as a DfNum, as DF converts a Java double: `(long)(v * 1000)`
+    // thousandths, truncated; NaN is 0 and values out of range saturate.
+    inline fn to_num(self: Self) -> DfNum { f64_to_num(self.bits) }
+    // About 4 significant digits: "1234.5", "1.234e57", "NaN", "-Infinity".
+    inline fn display(self: Self) -> DfString { f64_display(self.bits) }
+};
+
+// The F64 nearest to a DfNum (exact for whole numbers below 2^53).
+inline fn f64(x: DfNum) -> F64 { F64 { bits = f64_from_num(x) } }
+// An F64 from its bit pattern, given as a raw value: `df.f64_bits(@df_raw(4607182418800017408))` is 1.0.
+inline fn f64_bits(bits: DfNum) -> F64 { F64 { bits = bits } }
+
+inline fn f64_exp_of(a: DfNum) -> DfNum { raw_and(raw_ushr(a, RAW_52), F64_EXP_MAX) }
+inline fn f64_pack(sign: DfNum, exp: DfNum, sig: DfNum) -> DfNum { raw_shl(sign, RAW_63) + raw_shl(exp, RAW_52) + sig }
+
+// SoftFloat's roundPackToF64: `sig` has its leading 1 at bit 62 (or below for
+// subnormal results) and 10 bits below the result's last bit.
+fn f64_round_pack(sign: DfNum, exp: DfNum, sig: DfNum) -> DfNum {
+    let mut e = exp;
+    let mut s = sig;
+    let mut round_bits = raw_and(s, @df_raw(1023));
+    let mut overflow = false;
+    if e < 0 {
+        s = raw_jam(s, 0 - e);
+        e = 0;
+        round_bits = raw_and(s, @df_raw(1023));
+    } else if e > @df_raw(2045) {
+        overflow = true;
+    } else if e == @df_raw(2045) && s + @df_raw(512) < 0 {
+        overflow = true;
+    }
+    if overflow {
+        f64_pack(sign, F64_EXP_MAX, 0)
+    } else {
+        s = raw_ushr(s + @df_raw(512), RAW_10);
+        // Ties to even: clear the last bit on an exact half.
+        if round_bits == @df_raw(512) { s = raw_and(s, @df_raw(-2)); }
+        if s == 0 { e = 0; }
+        f64_pack(sign, e, s)
+    }
+}
+
+// SoftFloat's normRoundPackToF64, for sig > 0.
+fn f64_norm_round_pack(sign: DfNum, exp: DfNum, sig: DfNum) -> DfNum {
+    let shift = raw_clz(sig) - RAW_1;
+    let e = exp - shift;
+    if shift >= RAW_10 && e >= 0 && e < @df_raw(2045) {
+        f64_pack(sign, e, raw_shl(sig, shift - RAW_10))
+    } else {
+        f64_round_pack(sign, e, raw_shl(sig, shift))
+    }
+}
+
+// a + b, IEEE double.
+fn f64_add(a: DfNum, b: DfNum) -> DfNum {
+    let sign = raw_ushr(a, RAW_63);
+    if sign == raw_ushr(b, RAW_63) { f64_add_mags(a, b, sign) } else { f64_sub_mags(a, b, sign) }
+}
+
+// SoftFloat's addMagsF64: a and b have the same sign.
+fn f64_add_mags(a: DfNum, b: DfNum, sign: DfNum) -> DfNum {
+    let ea = f64_exp_of(a);
+    let fa = raw_and(a, F64_FRAC);
+    let eb = f64_exp_of(b);
+    let fb = raw_and(b, F64_FRAC);
+    let d = ea - eb;
+    let mut z: DfNum = 0;
+    if d == 0 {
+        if ea == 0 {
+            z = a + fb;
+        } else if ea == F64_EXP_MAX {
+            z = if raw_or(fa, fb) != 0 { F64_NAN } else { a };
+        } else {
+            z = f64_round_pack(sign, ea, raw_shl(F64_2P53 + fa + fb, RAW_9));
+        }
+    } else {
+        let mut sa = raw_shl(fa, RAW_9);
+        let mut sb = raw_shl(fb, RAW_9);
+        let mut ez: DfNum = 0;
+        let mut special = false;
+        if d < 0 {
+            if eb == F64_EXP_MAX {
+                special = true;
+                z = if fb != 0 { F64_NAN } else { f64_pack(sign, F64_EXP_MAX, 0) };
+            } else {
+                ez = eb;
+                if ea != 0 { sa += F64_2P61; } else { sa = sa + sa; }
+                sa = raw_jam(sa, 0 - d);
+            }
+        } else {
+            if ea == F64_EXP_MAX {
+                special = true;
+                z = if fa != 0 { F64_NAN } else { a };
+            } else {
+                ez = ea;
+                if eb != 0 { sb += F64_2P61; } else { sb = sb + sb; }
+                sb = raw_jam(sb, d);
+            }
+        }
+        if !special {
+            let mut sz = F64_2P61 + sa + sb;
+            if sz < F64_2P62 {
+                ez = ez - RAW_1;
+                sz = sz + sz;
+            }
+            z = f64_round_pack(sign, ez, sz);
+        }
+    }
+    z
+}
+
+// SoftFloat's subMagsF64: a and b have different signs; `sign` is a's.
+fn f64_sub_mags(a: DfNum, b: DfNum, sign: DfNum) -> DfNum {
+    let ea = f64_exp_of(a);
+    let fa = raw_and(a, F64_FRAC);
+    let eb = f64_exp_of(b);
+    let fb = raw_and(b, F64_FRAC);
+    let d = ea - eb;
+    let mut z: DfNum = 0;
+    if d == 0 {
+        if ea == F64_EXP_MAX {
+            z = F64_NAN;
+        } else {
+            let mut diff = fa - fb;
+            if diff != 0 {
+                let mut e = ea;
+                if e != 0 { e = e - RAW_1; }
+                let mut s = sign;
+                if diff < 0 {
+                    s = raw_xor(s, RAW_1);
+                    diff = 0 - diff;
+                }
+                let mut shift = raw_clz(diff) - RAW_11;
+                let mut ez = e - shift;
+                if ez < 0 {
+                    shift = e;
+                    ez = 0;
+                }
+                z = f64_pack(s, ez, raw_shl(diff, shift));
+            }
+        }
+    } else {
+        let mut sa = raw_shl(fa, RAW_10);
+        let mut sb = raw_shl(fb, RAW_10);
+        if d < 0 {
+            let s = raw_xor(sign, RAW_1);
+            if eb == F64_EXP_MAX {
+                z = if fb != 0 { F64_NAN } else { f64_pack(s, F64_EXP_MAX, 0) };
+            } else {
+                if ea != 0 { sa += F64_2P62; } else { sa = sa + sa; }
+                sa = raw_jam(sa, 0 - d);
+                z = f64_norm_round_pack(s, eb - RAW_1, raw_or(sb, F64_2P62) - sa);
+            }
+        } else {
+            if ea == F64_EXP_MAX {
+                z = if fa != 0 { F64_NAN } else { a };
+            } else {
+                if eb != 0 { sb += F64_2P62; } else { sb = sb + sb; }
+                sb = raw_jam(sb, d);
+                z = f64_norm_round_pack(sign, ea - RAW_1, raw_or(sa, F64_2P62) - sb);
+            }
+        }
+    }
+    z
+}
+
+// The significand of a subnormal's fraction `f` with its leading 1 moved to
+// bit 52, minus that bit (so it reads as a normal fraction), and the matching
+// exponent. Returned packed as `exp << 52 + fraction`: SoftFloat's
+// normSubnormalF64Sig. The exponent may be 0 or negative, so it is offset by 64.
+fn f64_norm_subnormal(f: DfNum) -> DfNum {
+    let shift = raw_clz(f) - RAW_11;
+    raw_shl(@df_raw(65) - shift, RAW_52) + raw_shl(f, shift) - F64_HIDDEN
+}
+
+// The 53x53-bit product of two significands, `(2^52 + fa) * (2^52 + fb)`,
+// shifted right by 43 with the shifted-out bits jammed into bit 0. DF can
+// multiply exactly only below about 2^53, so the fractions are split into
+// 26-bit halves.
+fn f64_mul_sig(fa: DfNum, fb: DfNum) -> DfNum {
+    let fh = raw_ushr(fa, RAW_26);
+    let fl = raw_and(fa, RAW_2P26_M1);
+    // As ordinary DF numbers, so `raw * this` is an exact integer product.
+    let gh = raw_ushr(fb, RAW_26) * 1000;
+    let gl = raw_and(fb, RAW_2P26_M1) * 1000;
+    let mid = fh * gl + fl * gh;
+    let low52 = raw_shl(raw_and(mid, RAW_2P26_M1), RAW_26) + fl * gl;
+    let high = F64_HIDDEN + fa + fb + fh * gh + raw_ushr(mid, RAW_26) + raw_ushr(low52, RAW_52);
+    let low = raw_and(low52, F64_FRAC);
+    raw_or(raw_or(raw_shl(high, RAW_9), raw_ushr(low, RAW_43)), raw_nz(raw_and(low, RAW_2P43_M1)))
+}
+
+// a * b, IEEE double.
+fn f64_mul(a: DfNum, b: DfNum) -> DfNum {
+    let sign = raw_xor(raw_ushr(a, RAW_63), raw_ushr(b, RAW_63));
+    let mut ea = f64_exp_of(a);
+    let mut fa = raw_and(a, F64_FRAC);
+    let mut eb = f64_exp_of(b);
+    let mut fb = raw_and(b, F64_FRAC);
+    let mut z: DfNum = 0;
+    if ea == F64_EXP_MAX {
+        if fa != 0 || (eb == F64_EXP_MAX && fb != 0) || raw_or(eb, fb) == 0 { z = F64_NAN; } else { z = f64_pack(sign, F64_EXP_MAX, 0); }
+    } else if eb == F64_EXP_MAX {
+        if fb != 0 || raw_or(ea, fa) == 0 { z = F64_NAN; } else { z = f64_pack(sign, F64_EXP_MAX, 0); }
+    } else if raw_or(ea, fa) == 0 || raw_or(eb, fb) == 0 {
+        z = raw_shl(sign, RAW_63);
+    } else {
+        if ea == 0 {
+            let n = f64_norm_subnormal(fa);
+            ea = raw_ushr(n, RAW_52) - @df_raw(64);
+            fa = raw_and(n, F64_FRAC);
+        }
+        if eb == 0 {
+            let n = f64_norm_subnormal(fb);
+            eb = raw_ushr(n, RAW_52) - @df_raw(64);
+            fb = raw_and(n, F64_FRAC);
+        }
+        let mut ez = ea + eb - @df_raw(1023);
+        let mut sz = f64_mul_sig(fa, fb);
+        if sz < F64_2P62 {
+            ez = ez - RAW_1;
+            sz = sz + sz;
+        }
+        z = f64_round_pack(sign, ez, sz);
+    }
+    z
+}
+
+// floor(num * 2^54 / den) for den <= num < 2 * den, both below 2^54, shifted
+// left by 8 with bit 0 set if the division was inexact. Restoring division,
+// 9 quotient bits per round.
+fn f64_div_sig(num: DfNum, den: DfNum) -> DfNum {
+    let d1 = den + den;
+    let d2 = d1 + d1;
+    let d3 = d2 + d2;
+    let d4 = d3 + d3;
+    let d5 = d4 + d4;
+    let d6 = d5 + d5;
+    let d7 = d6 + d6;
+    let d8 = d7 + d7;
+    let mut q = RAW_1;
+    let mut r = num - den;
+    for round in 0..6 {
+        r = raw_shl(r, RAW_9);
+        q = raw_shl(q, RAW_9);
+        if r >= d8 { r = r - d8; q += @df_raw(256); }
+        if r >= d7 { r = r - d7; q += @df_raw(128); }
+        if r >= d6 { r = r - d6; q += @df_raw(64); }
+        if r >= d5 { r = r - d5; q += @df_raw(32); }
+        if r >= d4 { r = r - d4; q += @df_raw(16); }
+        if r >= d3 { r = r - d3; q += RAW_8; }
+        if r >= d2 { r = r - d2; q += @df_raw(4); }
+        if r >= d1 { r = r - d1; q += RAW_2; }
+        if r >= den { r = r - den; q += RAW_1; }
+    }
+    raw_or(raw_shl(q, RAW_8), raw_nz(r))
+}
+
+// a / b, IEEE double.
+fn f64_div(a: DfNum, b: DfNum) -> DfNum {
+    let sign = raw_xor(raw_ushr(a, RAW_63), raw_ushr(b, RAW_63));
+    let mut ea = f64_exp_of(a);
+    let mut fa = raw_and(a, F64_FRAC);
+    let mut eb = f64_exp_of(b);
+    let mut fb = raw_and(b, F64_FRAC);
+    let mut z: DfNum = 0;
+    if ea == F64_EXP_MAX {
+        if fa != 0 || eb == F64_EXP_MAX { z = F64_NAN; } else { z = f64_pack(sign, F64_EXP_MAX, 0); }
+    } else if eb == F64_EXP_MAX {
+        z = if fb != 0 { F64_NAN } else { raw_shl(sign, RAW_63) };
+    } else if raw_or(eb, fb) == 0 {
+        z = if raw_or(ea, fa) == 0 { F64_NAN } else { f64_pack(sign, F64_EXP_MAX, 0) };
+    } else if raw_or(ea, fa) == 0 {
+        z = raw_shl(sign, RAW_63);
+    } else {
+        if ea == 0 {
+            let n = f64_norm_subnormal(fa);
+            ea = raw_ushr(n, RAW_52) - @df_raw(64);
+            fa = raw_and(n, F64_FRAC);
+        }
+        if eb == 0 {
+            let n = f64_norm_subnormal(fb);
+            eb = raw_ushr(n, RAW_52) - @df_raw(64);
+            fb = raw_and(n, F64_FRAC);
+        }
+        let ma = F64_HIDDEN + fa;
+        let mb = F64_HIDDEN + fb;
+        let mut ez = ea - eb + @df_raw(1022);
+        let mut num = ma;
+        if ma < mb {
+            ez = ez - RAW_1;
+            num = ma + ma;
+        }
+        z = f64_round_pack(sign, ez, f64_div_sig(num, mb));
+    }
+    z
+}
+
+// Whether a comparison result (-1, 0, 1, or +-2 for NaN) means "at most".
+inline fn float_le(c: DfNum) -> bool { c == -1 || c == 0 }
+
+// -1, 0 or 1 by IEEE order; 2 when either is NaN.
+fn f64_cmp(a: DfNum, b: DfNum) -> DfNum {
+    let ma = raw_and(a, RAW_MAX);
+    let mb = raw_and(b, RAW_MAX);
+    let mut c: DfNum = 2;
+    if ma <= F64_INF && mb <= F64_INF {
+        // Sign-magnitude to two's complement orders like the floats, with -0 = +0.
+        let ka = if a < 0 { 0 - ma } else { ma };
+        let kb = if b < 0 { 0 - mb } else { mb };
+        c = if ka < kb { -1 } else if ka > kb { 1 } else { 0 };
+    }
+    c
+}
+
+// The F64 nearest to a raw 64-bit integer (SoftFloat's i64_to_f64).
+fn f64_from_raw_int(a: DfNum) -> DfNum {
+    let mut z: DfNum = 0;
+    if raw_and(a, RAW_MAX) == 0 {
+        if a < 0 { z = @df_raw(-4332462841530417152); }
+    } else if a < 0 {
+        z = f64_norm_round_pack(RAW_1, @df_raw(1084), 0 - a);
+    } else {
+        z = f64_norm_round_pack(0, @df_raw(1084), a);
+    }
+    z
+}
+
+// A DfNum's value (its raw thousandths divided by 1000), rounded once to the
+// nearest F64.
+fn f64_from_num(x: DfNum) -> DfNum {
+    let mut z: DfNum = 0;
+    if x == floor(x) {
+        // `x * 0.001` is the raw whole part (raw * 1 / 1000).
+        z = f64_from_raw_int(x * 0.001);
+    } else if abs(x) < @df_raw(9007199254740992) {
+        // The raw value is exact as an F64, so one division rounds once.
+        z = f64_div(f64_from_raw_int(x), F64_THOUSAND);
+    } else {
+        // Whole part q >= 2^43: append k fraction bits of rem / 1000 so the
+        // significand has 55 bits, plus a sticky bit for the rest.
+        let m = abs(x);
+        let q = m * 0.001;
+        let k = raw_clz(q) - RAW_9;
+        let t = raw_shl(m - floor(m), k);
+        let f = t / 1000;
+        let n = raw_shl(q, k) + f;
+        let sign = if x < 0 { RAW_1 } else { 0 };
+        z = f64_norm_round_pack(sign, @df_raw(1083) - k, raw_or(n + n, raw_nz(t - f * 1000)));
+    }
+    z
+}
+
+// Truncates toward zero to a raw 64-bit integer, saturating like Java's
+// `(long)` cast (NaN gives 0).
+fn f64_to_raw_int(a: DfNum) -> DfNum {
+    let e = f64_exp_of(a);
+    let mut z: DfNum = 0;
+    if e >= @df_raw(1086) {
+        if e == F64_EXP_MAX && raw_and(a, F64_FRAC) != 0 {
+            z = 0;
+        } else if a < 0 {
+            z = RAW_MIN;
+        } else {
+            z = RAW_MAX;
+        }
+    } else if e >= @df_raw(1023) {
+        let sig = raw_or(raw_and(a, F64_FRAC), F64_HIDDEN);
+        let mag = if e >= @df_raw(1075) { raw_shl(sig, e - @df_raw(1075)) } else { raw_ushr(sig, @df_raw(1075) - e) };
+        z = if a < 0 { 0 - mag } else { mag };
+    }
+    z
+}
+
+fn f64_to_num(a: DfNum) -> DfNum { f64_to_raw_int(f64_mul(a, F64_THOUSAND)) }
+
+// `a` to a whole-number power `n` (a DfNum; fractions are dropped) by
+// repeated squaring. Each multiplication rounds, so this is not the correctly
+// rounded power; about 2 * log2(n) roundings of 1.1e-16 each.
+fn f64_powi(a: DfNum, n: DfNum) -> DfNum {
+    let mut base = a;
+    let mut k = floor(abs(n));
+    let mut result = F64_ONE;
+    while k > 0 {
+        if k % 2 == 1 { result = f64_mul(result, base); }
+        k = floor(k / 2);
+        if k > 0 { base = f64_mul(base, base); }
+    }
+    if n < 0 { f64_div(F64_ONE, result) } else { result }
+}
+
+inline fn f64_pow10(k: DfNum) -> DfNum { f64_powi(F64_TEN, k) }
+
+fn f64_display(a: DfNum) -> DfString {
+    let x = raw_and(a, RAW_MAX);
+    let sign: DfString = if a < 0 { "-" } else { "" };
+    let mut text: DfString = "0";
+    if x > F64_INF {
+        text = "NaN";
+    } else if x == F64_INF {
+        text = "{sign}Infinity";
+    } else if x == 0 {
+        text = "0";
+    } else if x >= @df_raw(4562254508917369340) && x < @df_raw(4786511204640096256) {
+        // 0.001 <= |a| < 1e12: DF's own decimal display.
+        text = "{f64_to_num(a)}";
+    } else {
+        // Scale into [1, 10) by a power of ten estimated from the binary exponent.
+        let mut k = floor((f64_exp_of(x) * 1000 - 1023) * 0.30103);
+        let mut m: DfNum = 0;
+        if k >= 0 {
+            m = f64_div(x, f64_pow10(k));
+        } else if k > -300 {
+            m = f64_mul(x, f64_pow10(0 - k));
+        } else {
+            m = f64_mul(f64_mul(x, f64_pow10(300)), f64_pow10(0 - k - 300));
+        }
+        while m >= F64_TEN {
+            m = f64_div(m, F64_TEN);
+            k += 1;
+        }
+        while m < F64_ONE {
+            m = f64_mul(m, F64_TEN);
+            k -= 1;
+        }
+        text = "{sign}{f64_to_num(m)}e{k}";
+    }
+    text
+}
+
+// ---- F32 -------------------------------------------------------------------
+//
+// The same algorithms with 32-bit fields. A raw value has room for the
+// intermediate results, so multiplication and division take one DF block each.
+
+comp F32_FRAC: DfNum = @df_raw(8388607);
+comp F32_HIDDEN: DfNum = @df_raw(8388608);
+comp F32_EXP_MAX: DfNum = @df_raw(255);
+comp F32_SIGN: DfNum = @df_raw(2147483648);
+comp F32_MAG: DfNum = @df_raw(2147483647);
+comp F32_INF: DfNum = @df_raw(2139095040);
+comp F32_NAN: DfNum = @df_raw(2143289344);
+comp F32_2P29: DfNum = @df_raw(536870912);
+comp F32_2P30: DfNum = @df_raw(1073741824);
+comp F32_THOUSAND: DfNum = @df_raw(1148846080);
+
+// A 32-bit IEEE 754 float. `bits` is the bit pattern as a raw DF value (0 to 2^32 - 1).
+comp F32 = struct {
+    bits: DfNum,
+
+    inline fn add(self: Self, other: Self) -> Self { F32 { bits = f32_add(self.bits, other.bits) } }
+    inline fn sub(self: Self, other: Self) -> Self { F32 { bits = f32_add(self.bits, raw_xor(other.bits, F32_SIGN)) } }
+    inline fn mul(self: Self, other: Self) -> Self { F32 { bits = f32_mul(self.bits, other.bits) } }
+    inline fn div(self: Self, other: Self) -> Self { F32 { bits = f32_div(self.bits, other.bits) } }
+    inline fn neg(self: Self) -> Self { F32 { bits = raw_xor(self.bits, F32_SIGN) } }
+    inline fn abs(self: Self) -> Self { F32 { bits = raw_and(self.bits, F32_MAG) } }
+    inline fn pow(self: Self, n: DfNum) -> Self { F32 { bits = f32_powi(self.bits, n) } }
+
+    inline fn is_nan(self: Self) -> bool { raw_and(self.bits, F32_MAG) > F32_INF }
+    inline fn eq(self: Self, other: Self) -> bool { f32_cmp(self.bits, other.bits) == 0 }
+    inline fn lt(self: Self, other: Self) -> bool { f32_cmp(self.bits, other.bits) == -1 }
+    inline fn le(self: Self, other: Self) -> bool { float_le(f32_cmp(self.bits, other.bits)) }
+    inline fn gt(self: Self, other: Self) -> bool { f32_cmp(self.bits, other.bits) == 1 }
+    inline fn ge(self: Self, other: Self) -> bool { float_le(0 - f32_cmp(self.bits, other.bits)) }
+
+    // Exact widening to F64.
+    inline fn to_f64(self: Self) -> F64 { F64 { bits = f32_to_f64(self.bits) } }
+    inline fn to_num(self: Self) -> DfNum { f64_to_num(f32_to_f64(self.bits)) }
+    inline fn display(self: Self) -> DfString { f64_display(f32_to_f64(self.bits)) }
+};
+
+inline fn f32(x: DfNum) -> F32 { F32 { bits = f32_from_num(x) } }
+inline fn f32_bits(bits: DfNum) -> F32 { F32 { bits = bits } }
+
+inline fn f32_exp_of(a: DfNum) -> DfNum { raw_and(raw_ushr(a, RAW_23), F32_EXP_MAX) }
+inline fn f32_pack(sign: DfNum, exp: DfNum, sig: DfNum) -> DfNum { raw_shl(sign, RAW_31) + raw_shl(exp, RAW_23) + sig }
+
+// SoftFloat's shiftRightJam32 for raw 0 < dist.
+fn f32_jam(a: DfNum, dist: DfNum) -> DfNum {
+    if dist < RAW_31 { raw_short_jam(a, dist) } else { raw_nz(a) }
+}
+
+// SoftFloat's roundPackToF32: leading 1 at bit 30, 7 extra bits.
+fn f32_round_pack(sign: DfNum, exp: DfNum, sig: DfNum) -> DfNum {
+    let mut e = exp;
+    let mut s = sig;
+    let mut round_bits = raw_and(s, @df_raw(127));
+    let mut overflow = false;
+    if e < 0 {
+        s = f32_jam(s, 0 - e);
+        e = 0;
+        round_bits = raw_and(s, @df_raw(127));
+    } else if e > @df_raw(253) {
+        overflow = true;
+    } else if e == @df_raw(253) && s + @df_raw(64) >= F32_SIGN {
+        overflow = true;
+    }
+    if overflow {
+        f32_pack(sign, F32_EXP_MAX, 0)
+    } else {
+        s = raw_ushr(s + @df_raw(64), RAW_7);
+        if round_bits == @df_raw(64) { s = raw_and(s, @df_raw(-2)); }
+        if s == 0 { e = 0; }
+        f32_pack(sign, e, s)
+    }
+}
+
+fn f32_norm_round_pack(sign: DfNum, exp: DfNum, sig: DfNum) -> DfNum {
+    let shift = raw_clz(sig) - @df_raw(33);
+    let e = exp - shift;
+    if shift >= RAW_7 && e >= 0 && e < @df_raw(253) {
+        f32_pack(sign, e, raw_shl(sig, shift - RAW_7))
+    } else {
+        f32_round_pack(sign, e, raw_shl(sig, shift))
+    }
+}
+
+fn f32_add(a: DfNum, b: DfNum) -> DfNum {
+    let sign = raw_ushr(a, RAW_31);
+    if sign == raw_ushr(b, RAW_31) { f32_add_mags(a, b, sign) } else { f32_sub_mags(a, b, sign) }
+}
+
+fn f32_add_mags(a: DfNum, b: DfNum, sign: DfNum) -> DfNum {
+    let ea = f32_exp_of(a);
+    let fa = raw_and(a, F32_FRAC);
+    let eb = f32_exp_of(b);
+    let fb = raw_and(b, F32_FRAC);
+    let d = ea - eb;
+    let mut z: DfNum = 0;
+    if d == 0 {
+        if ea == 0 {
+            z = a + fb;
+        } else if ea == F32_EXP_MAX {
+            z = if raw_or(fa, fb) != 0 { F32_NAN } else { a };
+        } else {
+            let sz = @df_raw(16777216) + fa + fb;
+            if raw_and(sz, RAW_1) == 0 && ea < @df_raw(254) {
+                z = f32_pack(sign, ea, raw_ushr(sz, RAW_1));
+            } else {
+                z = f32_round_pack(sign, ea, raw_shl(sz, @df_raw(6)));
+            }
+        }
+    } else {
+        let mut sa = raw_shl(fa, @df_raw(6));
+        let mut sb = raw_shl(fb, @df_raw(6));
+        let mut ez: DfNum = 0;
+        let mut special = false;
+        if d < 0 {
+            if eb == F32_EXP_MAX {
+                special = true;
+                z = if fb != 0 { F32_NAN } else { f32_pack(sign, F32_EXP_MAX, 0) };
+            } else {
+                ez = eb;
+                if ea != 0 { sa += F32_2P29; } else { sa = sa + sa; }
+                sa = f32_jam(sa, 0 - d);
+            }
+        } else {
+            if ea == F32_EXP_MAX {
+                special = true;
+                z = if fa != 0 { F32_NAN } else { a };
+            } else {
+                ez = ea;
+                if eb != 0 { sb += F32_2P29; } else { sb = sb + sb; }
+                sb = f32_jam(sb, d);
+            }
+        }
+        if !special {
+            let mut sz = F32_2P29 + sa + sb;
+            if sz < F32_2P30 {
+                ez = ez - RAW_1;
+                sz = sz + sz;
+            }
+            z = f32_round_pack(sign, ez, sz);
+        }
+    }
+    z
+}
+
+fn f32_sub_mags(a: DfNum, b: DfNum, sign: DfNum) -> DfNum {
+    let ea = f32_exp_of(a);
+    let fa = raw_and(a, F32_FRAC);
+    let eb = f32_exp_of(b);
+    let fb = raw_and(b, F32_FRAC);
+    let d = ea - eb;
+    let mut z: DfNum = 0;
+    if d == 0 {
+        if ea == F32_EXP_MAX {
+            z = F32_NAN;
+        } else {
+            let mut diff = fa - fb;
+            if diff != 0 {
+                let mut e = ea;
+                if e != 0 { e = e - RAW_1; }
+                let mut s = sign;
+                if diff < 0 {
+                    s = raw_xor(s, RAW_1);
+                    diff = 0 - diff;
+                }
+                let mut shift = raw_clz(diff) - @df_raw(40);
+                let mut ez = e - shift;
+                if ez < 0 {
+                    shift = e;
+                    ez = 0;
+                }
+                z = f32_pack(s, ez, raw_shl(diff, shift));
+            }
+        }
+    } else {
+        let sa = raw_shl(fa, RAW_7);
+        let sb = raw_shl(fb, RAW_7);
+        if d < 0 {
+            let s = raw_xor(sign, RAW_1);
+            if eb == F32_EXP_MAX {
+                z = if fb != 0 { F32_NAN } else { f32_pack(s, F32_EXP_MAX, 0) };
+            } else {
+                let y = if ea != 0 { sa + F32_2P30 } else { sa + sa };
+                z = f32_norm_round_pack(s, eb - RAW_1, raw_or(sb, F32_2P30) - f32_jam(y, 0 - d));
+            }
+        } else {
+            if ea == F32_EXP_MAX {
+                z = if fa != 0 { F32_NAN } else { a };
+            } else {
+                let y = if eb != 0 { sb + F32_2P30 } else { sb + sb };
+                z = f32_norm_round_pack(sign, ea - RAW_1, raw_or(sa, F32_2P30) - f32_jam(y, d));
+            }
+        }
+    }
+    z
+}
+
+// SoftFloat's normSubnormalF32Sig, packed like f64_norm_subnormal (exponent + 64 at bit 23).
+fn f32_norm_subnormal(f: DfNum) -> DfNum {
+    let shift = raw_clz(f) - @df_raw(40);
+    raw_shl(@df_raw(65) - shift, RAW_23) + raw_shl(f, shift) - F32_HIDDEN
+}
+
+fn f32_mul(a: DfNum, b: DfNum) -> DfNum {
+    let sign = raw_xor(raw_ushr(a, RAW_31), raw_ushr(b, RAW_31));
+    let mut ea = f32_exp_of(a);
+    let mut fa = raw_and(a, F32_FRAC);
+    let mut eb = f32_exp_of(b);
+    let mut fb = raw_and(b, F32_FRAC);
+    let mut z: DfNum = 0;
+    if ea == F32_EXP_MAX {
+        if fa != 0 || (eb == F32_EXP_MAX && fb != 0) || raw_or(eb, fb) == 0 { z = F32_NAN; } else { z = f32_pack(sign, F32_EXP_MAX, 0); }
+    } else if eb == F32_EXP_MAX {
+        if fb != 0 || raw_or(ea, fa) == 0 { z = F32_NAN; } else { z = f32_pack(sign, F32_EXP_MAX, 0); }
+    } else if raw_or(ea, fa) == 0 || raw_or(eb, fb) == 0 {
+        z = raw_shl(sign, RAW_31);
+    } else {
+        if ea == 0 {
+            let n = f32_norm_subnormal(fa);
+            ea = raw_ushr(n, RAW_23) - @df_raw(64);
+            fa = raw_and(n, F32_FRAC);
+        }
+        if eb == 0 {
+            let n = f32_norm_subnormal(fb);
+            eb = raw_ushr(n, RAW_23) - @df_raw(64);
+            fb = raw_and(n, F32_FRAC);
+        }
+        let mut ez = ea + eb - @df_raw(127);
+        // The 48-bit product of the significands, exact in one DF multiply.
+        let mut sz = raw_short_jam((F32_HIDDEN + fa) * ((F32_HIDDEN + fb) * 1000), RAW_17);
+        if sz < F32_2P30 {
+            ez = ez - RAW_1;
+            sz = sz + sz;
+        }
+        z = f32_round_pack(sign, ez, sz);
+    }
+    z
+}
+
+fn f32_div(a: DfNum, b: DfNum) -> DfNum {
+    let sign = raw_xor(raw_ushr(a, RAW_31), raw_ushr(b, RAW_31));
+    let mut ea = f32_exp_of(a);
+    let mut fa = raw_and(a, F32_FRAC);
+    let mut eb = f32_exp_of(b);
+    let mut fb = raw_and(b, F32_FRAC);
+    let mut z: DfNum = 0;
+    if ea == F32_EXP_MAX {
+        if fa != 0 || eb == F32_EXP_MAX { z = F32_NAN; } else { z = f32_pack(sign, F32_EXP_MAX, 0); }
+    } else if eb == F32_EXP_MAX {
+        z = if fb != 0 { F32_NAN } else { raw_shl(sign, RAW_31) };
+    } else if raw_or(eb, fb) == 0 {
+        z = if raw_or(ea, fa) == 0 { F32_NAN } else { f32_pack(sign, F32_EXP_MAX, 0) };
+    } else if raw_or(ea, fa) == 0 {
+        z = raw_shl(sign, RAW_31);
+    } else {
+        if ea == 0 {
+            let n = f32_norm_subnormal(fa);
+            ea = raw_ushr(n, RAW_23) - @df_raw(64);
+            fa = raw_and(n, F32_FRAC);
+        }
+        if eb == 0 {
+            let n = f32_norm_subnormal(fb);
+            eb = raw_ushr(n, RAW_23) - @df_raw(64);
+            fb = raw_and(n, F32_FRAC);
+        }
+        let ma = F32_HIDDEN + fa;
+        let mb = (F32_HIDDEN + fb) * 1000;
+        let mut ez = ea - eb + @df_raw(126);
+        // floor(ma * 2^25 / mb), or 2^26 when ma < mb: 26 quotient bits, one DF divide.
+        let mut num = raw_shl(ma, @df_raw(25));
+        if ma < F32_HIDDEN + fb {
+            ez = ez - RAW_1;
+            num = num + num;
+        }
+        let q = num / mb;
+        z = f32_round_pack(sign, ez, raw_or(raw_shl(q, @df_raw(5)), raw_nz(num - q * mb)));
+    }
+    z
+}
+
+comp F32_ONE: DfNum = @df_raw(1065353216);
+
+fn f32_powi(a: DfNum, n: DfNum) -> DfNum {
+    let mut base = a;
+    let mut k = floor(abs(n));
+    let mut result = F32_ONE;
+    while k > 0 {
+        if k % 2 == 1 { result = f32_mul(result, base); }
+        k = floor(k / 2);
+        if k > 0 { base = f32_mul(base, base); }
+    }
+    if n < 0 { f32_div(F32_ONE, result) } else { result }
+}
+
+fn f32_cmp(a: DfNum, b: DfNum) -> DfNum {
+    let ma = raw_and(a, F32_MAG);
+    let mb = raw_and(b, F32_MAG);
+    let mut c: DfNum = 2;
+    if ma <= F32_INF && mb <= F32_INF {
+        let ka = if a >= F32_SIGN { 0 - ma } else { ma };
+        let kb = if b >= F32_SIGN { 0 - mb } else { mb };
+        c = if ka < kb { -1 } else if ka > kb { 1 } else { 0 };
+    }
+    c
+}
+
+// SoftFloat's i64_to_f32.
+fn f32_from_raw_int(a: DfNum) -> DfNum {
+    let mut z: DfNum = 0;
+    if a == RAW_MIN {
+        z = @df_raw(3741319168);
+    } else if a != 0 {
+        let sign = if a < 0 { RAW_1 } else { 0 };
+        let m = if a < 0 { 0 - a } else { a };
+        let shift = raw_clz(m) - RAW_40;
+        if shift >= 0 {
+            z = f32_pack(sign, @df_raw(149) - shift, raw_shl(m, shift));
+        } else {
+            let s2 = shift + RAW_7;
+            let sig = if s2 < 0 { raw_short_jam(m, 0 - s2) } else { raw_shl(m, s2) };
+            z = f32_round_pack(sign, @df_raw(156) - s2, sig);
+        }
+    }
+    z
+}
+
+// A DfNum's value rounded once to the nearest F32: the whole part q and
+// enough bits of rem / 1000 for a significand of at least 26 bits, plus a
+// sticky bit.
+fn f32_from_num(x: DfNum) -> DfNum {
+    let mut z: DfNum = 0;
+    if x == floor(x) {
+        z = f32_from_raw_int(x * 0.001);
+    } else {
+        let m = abs(x);
+        let q = m * 0.001;
+        let k = if q == 0 { @df_raw(35) } else { max(0, raw_clz(q) - @df_raw(38)) };
+        let t = raw_shl(m - floor(m), k);
+        let f = t / 1000;
+        let n = raw_shl(q, k) + f;
+        let sig = raw_or(n + n, raw_nz(t - f * 1000));
+        // As SoftFloat's i64_to_f32, scaled by 2^-(k + 1); sig >= 2^26 here.
+        let shift = raw_clz(sig) - RAW_40 + RAW_7;
+        let sign = if x < 0 { RAW_1 } else { 0 };
+        let v = if shift < 0 { raw_short_jam(sig, 0 - shift) } else { raw_shl(sig, shift) };
+        z = f32_round_pack(sign, @df_raw(155) - shift - k, v);
+    }
+    z
+}
+
+// SoftFloat's f32_to_f64 (exact).
+fn f32_to_f64(a: DfNum) -> DfNum {
+    let sign = raw_ushr(a, RAW_31);
+    let e = f32_exp_of(a);
+    let f = raw_and(a, F32_FRAC);
+    let mut z: DfNum = 0;
+    if e == F32_EXP_MAX {
+        z = if f != 0 { F64_NAN } else { f64_pack(sign, F64_EXP_MAX, 0) };
+    } else if e == 0 {
+        if f == 0 {
+            z = raw_shl(sign, RAW_63);
+        } else {
+            let shift = raw_clz(f) - @df_raw(40);
+            z = f64_pack(sign, @df_raw(896) - shift, raw_shl(raw_shl(f, shift), RAW_29));
+        }
+    } else {
+        z = f64_pack(sign, e + @df_raw(896), raw_shl(f, RAW_29));
+    }
+    z
 }
 // Generated by scripts/gen_df_events.py from actiondump.json; do not edit.
 

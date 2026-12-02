@@ -90,6 +90,11 @@
 - A parenthesized member-path segment qualifies the member's origin, such as `file.(Trait).name` for a trait witness and a corresponding top-level qualifier for an inherent member. The exact top-level qualifier spelling remains open. [Question 033, answer A with qualification](033_Member_origin_qualification.md)
 - Traits may require any importable declaration kind, including functions, constants, types, nested namespaces, compile-time functions, and future forms; required members need explicit witnesses in implementations. Matching rules for those kinds remain open. [Question 034, answer D](034_Trait_member_kinds.md)
 - A nested namespace bound as a trait witness must explicitly implement the required named trait; the enclosing implementation checks that declaration. [Question 035, answer A](035_Nested_namespace_trait_matching.md)
+- On DiamondFire, the standard library provides a big-number type written in flang: a whole-number `DfNum` mantissa kept in [10^5, 10^6), giving 6 significant digits, plus a `DfNum` exponent. What ordinary runtime `f32`/`f64` do on DiamondFire remains open. [Question 083, answer B with qualification](083_Large_numbers_on_DiamondFire.md)
+- User-defined types give meaning to operators by implementing standard-library traits, one per operator; generic code can require those traits as bounds. Trait names and mixed-operand rules remain open. [Question 084, answer B](084_Operator_overloading.md)
+- DiamondFire lists and dictionaries are typed native collections, provisionally `DfList(T)` and `DfDict(K, V)`, indexed from 0; the compiler converts to DiamondFire's 1-based indices. For now a struct inside a collection is stored as a dictionary from field name to value; a later opt-in may store such collections as parallel lists. [Question 085, answer A with qualification](085_DiamondFire_lists_and_dictionaries.md)
+- Game data tables are defined in source and expanded at compile time, and the compiler also generates a runtime copy where code looks entries up by a runtime value. How the runtime copy is requested remains open. [Question 086, answer C](086_Where_game_data_tables_live.md)
+- On DiamondFire, a standard-library call, provisionally `df.spawn(f, args...)`, runs an ordinary function as a process: the caller evaluates the arguments and continues without waiting, and the process keeps the caller's targets. This does not settle the language-wide concurrency model (Question 058). [Question 087, answer A](087_DiamondFire_processes.md)
 
 ## Question index
 
@@ -174,5 +179,10 @@
 - [080: When may literals take a DiamondFire-native type from context?](080_DiamondFire_literal_and_text_contexts.md)
 - [081: What happens with several handlers for one DiamondFire event?](081_DiamondFire_multiple_handlers_per_event.md)
 - [082: Must compile-time type parameters declare the operations their body uses?](082_Bounds_on_compile_time_type_parameters.md)
+- [083: How are numbers beyond `DfNum`'s range represented on DiamondFire?](083_Large_numbers_on_DiamondFire.md)
+- [084: Can user-defined types give meaning to operators?](084_Operator_overloading.md)
+- [085: How do DiamondFire lists and dictionaries appear in flang?](085_DiamondFire_lists_and_dictionaries.md)
+- [086: Do game data tables live in compile-time source or runtime variables?](086_Where_game_data_tables_live.md)
+- [087: How does a program start a DiamondFire process?](087_DiamondFire_processes.md)
 
 Decisions made in the question files will be reflected here as the language takes shape.
