@@ -4,12 +4,12 @@ flang from scratch. The idea is that I build a catalogue of questions with answe
 I implemented anything.
 ## DiamondFire MVP compiler
 
-`flang` compiles a root file to DiamondFire code templates. The root file's compile-time `build` entry registers event handlers. Each handler's event parameter type, such as `df.Join`, selects its DiamondFire event:
+`flang` compiles a root file to DiamondFire code templates. The root file's compile-time `build` entry registers event handlers. Each handler's event parameter type, such as `df.events.Join`, selects its DiamondFire event:
 
 ```flang
 comp df = @import("df");
 
-fn on_join(e: df.Join) {
+fn on_join(e: df.events.Join) {
     let p = e.player();
     p.send("<green>Welcome, {p.name()}!");
 }
@@ -28,7 +28,11 @@ cargo run -p flang -- build examples/coin_rush.fl --send    # also gives the tem
 cargo run -p flang -- build examples/coin_rush.fl --place   # places them on your plot with the flang-link mod (mod/)
 ```
 
-The standard library is written in flang: [`crates/flang/std/df_core.fl`](crates/flang/std/df_core.fl) plus event types generated from the action dump by `scripts/gen_df_events.py` (`scripts/gen_df_std.sh` assembles `std/df.fl`). Everything in it is provisional; see `design/001_Design.md` and questions 077–081.
+The standard library is written in flang. Everyday names are flat in `df` (`df.Player`, `df.Big`, lists, storage handles); large families are namespaces inside it ([Question 106](design/106_DiamondFire_std_sub_files.md)), which programs alias as needed:
+- **`df.events`:** the event types, generated from the action dump by `scripts/gen_df_events.py`, plus [`df_event_types.fl`](crates/flang/std/df_event_types.fl).
+- **`df.entities`:** entity types ([`df_entities.fl`](crates/flang/std/df_entities.fl)), described below.
+
+`scripts/gen_df_std.sh` assembles `std/df.fl` from [`df_core.fl`](crates/flang/std/df_core.fl), `df_float.fl` and the namespace files. Everything in it is provisional; see `design/001_Design.md` and questions 077–081.
 
 ### Traits and operators
 
@@ -68,7 +72,7 @@ comp Upgrade = struct { name: DfString, cost: DfNum };
 // `mut`: the function changes the caller's variable (a DiamondFire variable parameter).
 fn add_gear(mut gear: DfList(DfString), item: DfString) { gear.push(item); }
 
-fn h(e: df.Join) {
+fn h(e: df.events.Join) {
     let mut gear = df.list(DfString);
     add_gear(mut gear, "sword");        // the call site marks `mut`
     gear.push("shield");                // methods that change the list take `mut self`
@@ -120,7 +124,7 @@ fn open_shop(p: df.Player) {
     p.open_menu("<gold>Shop", 3);                     // 3 or 6 rows
     p.set_menu_item(13, df.icon("anvil").named("<gold>Forge").line("<gray>Buy upgrades").tag("do", "forge").plain());
 }
-fn on_click(e: df.ClickMenuSlot) {
+fn on_click(e: df.events.ClickMenuSlot) {
     match e.clicked_tag("do") {
         .Some(action) => { if action == "forge" { open_forge(e.player()); } }
         .None => {}                                  // a label: no tag
@@ -132,6 +136,46 @@ fn on_click(e: df.ClickMenuSlot) {
 - **Telling buttons apart:** tag each button with what it does and read the tag on click, rather than decoding slot numbers. The layout can then change freely, and an untagged item does nothing. `df.item_tag(item, name)` returns an `Option`; DiamondFire's own `0` for a missing tag becomes `.None`.
 - **Players:** `open_menu`, `set_menu_item` (redraws a slot of the open menu without reopening it), `close_menu`, `give_icon`.
 - **Click events:** `clicked_item()`, `clicked_tag(name)`, `slot()`, `click_type()` (`"left"`, `"shift_right"`, ...) and `is_right_click()`. Items can't be taken out of a menu.
+
+### Entities
+
+Each kind of entity has its own type ([Question 105](design/105_DiamondFire_entity_types.md)): `ItemDisplay`, `BlockDisplay`, `TextDisplay` and `Interaction`, each a wrapper around the entity's UUID. Traits give the shared methods, so a method exists only on the kinds it works with:
+- **`Entity`** (every kind): `remove`, `exists`, `location`, `teleport`, `set_velocity`, `set_name`, `set_glowing`, `set_gravity`, and custom tags with `set_tag`, `has_tag`, `tag` (an `Option`) and `remove_tag`.
+- **`Display`** (item, block and text displays): `set_scale`, `set_translation`, `set_billboard`, `set_view_range`, `set_brightness`, `set_teleport_duration`.
+
+```flang
+comp ent = df.entities;
+fn drop_pearl(spot: DfLocation) {
+    let shown = ent.spawn_item_display(spot, df.item("player_head"));   // ent.ItemDisplay
+    shown.set_scale(0.6, 0.6, 0.6);
+    let hitbox = ent.spawn_interaction(spot, 1, 1);                     // ent.Interaction
+    hitbox.set_tag("dive.item", "pearl");
+    hitbox.set_tag("dive.display", shown.uuid());
+    // shown.set_size(1, 1);   // error: `ItemDisplay` has no member `set_size`
+}
+fn on_click(e: df.events.ClickEntity) {
+    let target = e.entity();                   // ent.AnyEntity: only the Entity methods
+    match target.tag("dive.item") {
+        .Some(id) => { e.player().send("You grabbed {id}"); target.remove(); }
+        .None => {}
+    }
+    match target.as_kind(ent.Interaction) {    // If Entity → Is Type
+        .Some(hitbox) => { hitbox.set_size(2, 2); }
+        .None => {}
+    }
+}
+```
+
+- **Spawning** returns the precise type; its UUID comes from the last-spawned entity.
+- **Unknown entities:** `e.entity()` (ClickEntity, LeftClickEntity) and `ent.by_uuid(uuid)` give an `AnyEntity`; `as_kind` narrows it.
+- **Each action** selects the entity by UUID, acts, and resets the selection.
+
+### Long code lines
+
+No template is longer than 300 Minecraft blocks ([Question 104](design/104_Long_DiamondFire_code_lines.md)). A longer line has runs of its blocks moved into new functions named after it (`draw_main~1`, `draw_main~2`, ...), each called where the run was. The build lists each line's length (`draw_main  132 blocks, 280 long`).
+- **Length:** counted as Hypercube counts it. A code block is 2 blocks long, a condition, `repeat` or `else` is 1, an opening bracket 1 and a closing bracket 2.
+- **Variables:** a moved run shares the line's variables through variable parameters, so DiamondFire passes them by reference. At most 27 are shared per run, the size of a chest.
+- **What stays:** a `return` from a function stays in that function, and a `break` or `continue` stays with its loop. An `if` or loop too long for one function is split from inside.
 
 ## Repository layout
 
@@ -148,7 +192,7 @@ fn on_click(e: df.ClickMenuSlot) {
 The language server re-runs the compiler's staged analysis on the file whose `build` reaches the edited file. It reports:
 - diagnostics, including errors in functions, `inline fn`s and struct methods that `build` does not reach, and errors inside the standard library shown at your call site. After an error, analysis continues with the next statement, so one pass reports every independent error in a function. Diagnostics are recomputed 250 ms after you stop typing;
 - quick fixes for "did you mean" suggestions (names, members, `@dfir` actions), discarding an unused value with `_ =`, and wrapping a plain number in `@num(...)` where a `DfNum` is expected;
-- a block count above each event handler and function ("event Join · 6 blocks"), with a warning past 150 blocks. Clicking it opens the DiamondFire code that line compiles to;
+- a size above each event handler and function ("event Join · 6 blocks, 14 long"): its code blocks and its length in Minecraft blocks, noting lines that the build will split. Clicking it opens the DiamondFire code that line compiles to;
 - parameter hints while typing a call, and inferred types after `let` names;
 - completion and hover docs inside `@dfir`: block names, actions, game values, targets, tags and tag options, from the bundled action dump;
 - hover with the types and compile-time values the compiler computed, plus `//` doc comments;

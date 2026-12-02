@@ -12,7 +12,7 @@ fn hc_from(x: DfNum) -> DfList(DfNum) { c.clicker(x).limbs }
 fn hc_sci(m: DfNum, e: DfNum) -> DfList(DfNum) { c.clicker_sci(m, e).limbs }
 fn hc_display(a: DfList(DfNum)) -> DfString { n(a).display() }
 fn hc_to_num(a: DfList(DfNum)) -> DfNum { n(a).to_num() }
-fn on_join(e: df.Join) {
+fn on_join(e: df.events.Join) {
     let l = c.clicker(df.random(1, 2)).limbs;
     let x = df.random(1, 2);
     df.broadcast("{hc_add(l, l)}{hc_sub(l, l)}{hc_mul(l, l)}{hc_div(l, x)}{hc_cmp(l, l)}{hc_pow(l, x)}{hc_from(x)}{hc_sci(x, x)}{hc_display(l)}{hc_to_num(l)}");

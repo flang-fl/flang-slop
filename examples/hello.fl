@@ -1,6 +1,6 @@
 comp df = @import("df");
 
-fn on_join(e: df.Join) {
+fn on_join(e: df.events.Join) {
     let p = e.player();
     p.send("<green>Welcome, {p.name()}!");
 }

@@ -7,11 +7,11 @@ comp wins = df.PerPlayer(DfNum) { name = "wins", saved = true };
 comp round = df.Game(DfNum) { name = "round" };
 comp goal = 10;
 
-fn on_startup(e: df.PlotStartup) {
+fn on_startup(e: df.events.PlotStartup) {
     round.set(1);
 }
 
-fn on_join(e: df.Join) {
+fn on_join(e: df.events.Join) {
     let p = e.player();
     p.send("<gold>Welcome to Coin Rush! <gray>Right-click to earn coins, first to {goal} wins.");
     p.teleport(df.loc(0.5, 64, 0.5));
@@ -19,7 +19,7 @@ fn on_join(e: df.Join) {
     show(p);
 }
 
-fn on_click(e: df.RightClick) {
+fn on_click(e: df.events.RightClick) {
     let p = e.player();
     coins.add(p, df.random(1, 3));
     if coins.get(p) >= df.num(goal) {
@@ -37,7 +37,7 @@ fn on_click(e: df.RightClick) {
     }
 }
 
-fn on_sneak(e: df.Sneak) {
+fn on_sneak(e: df.events.Sneak) {
     let p = e.player();
     let mut n: DfNum = 3;
     while n > 0 {

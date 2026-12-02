@@ -248,6 +248,12 @@ final class PlaceJob {
 
     private void plan(ClientLevel level) {
         DevArea dev = FlangLink.DEV;
+        var player = Minecraft.getInstance().player;
+        boolean found = player != null && dev.locate(level, player.blockPosition());
+        if (!found && dev.known()) found = dev.locate(level, new BlockPos(dev.originX - 10, 49, dev.originZ + 10));
+        if (!found) {
+            progress("could not find the code area's border; using the dev spawn");
+        }
         Map<String, BlockPos> existing = replace ? dev.scanLines(level) : Map.of();
         Set<BlockPos> taken = new HashSet<>();
         for (Template t : templates) {

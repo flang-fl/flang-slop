@@ -591,6 +591,18 @@ impl Compiler {
                 .min_by_key(|n| crate::df::dump::edit_distance(n, name))
                 .filter(|n| crate::df::dump::edit_distance(n, name) <= 2)
                 .cloned();
+            // A name in a nested namespace (`df.Join` is `df.events.Join`,
+            // Question 106): written as `comp ns = struct { ... }`.
+            let nested = info.decls.iter().find_map(|(ns, Item::Comp { value, .. })| match &value.kind {
+                ExprKind::StructType(decl) if decl.fields.is_empty() && decl.decls.iter().any(|d| d.name().name == name) => Some(ns.clone()),
+                _ => None,
+            });
+            if let Some(ns) = nested {
+                let path = format!("{}.{name}", ns);
+                let d = Diag::error(span, format!("`{}` has no member `{name}`; it is in `{}.{ns}`", info.name, info.name))
+                    .fix(format!("Change to `{path}`"), span, path);
+                return Err(Ctrl::Err(d));
+            }
             let hint = best.as_ref().map(|n| format!(" (did you mean `{n}`?)")).unwrap_or_default();
             let mut d = Diag::error(span, format!("`{}` has no member `{name}`{hint}", info.name));
             if let Some(b) = best {
@@ -1056,7 +1068,24 @@ impl Compiler {
                 }
             }
             for (name, item) in &info.decls {
+                // `df_event`, `df_block`, ...: read by the compiler, not code.
+                if name.starts_with("df_") {
+                    continue;
+                }
                 out.push(self.decl_completion(name, item));
+            }
+            // Methods from the traits it implements, defaults included.
+            let _ = self.resolve_impls();
+            for imp in self.impls.iter().filter(|i| i.self_ty == Ty::Struct(sid)) {
+                for (name, f) in &imp.members {
+                    if out.iter().any(|c: &Completion| &c.label == name) {
+                        continue;
+                    }
+                    let text = &self.sources.get(f.decl.span.file).text;
+                    let header = text[f.decl.span.lo as usize..f.decl.body.span.lo as usize].trim().to_owned();
+                    let kind = if f.decl.params.first().is_some_and(|p| p.name.name == "self") { CompletionKind::Method } else { CompletionKind::Function };
+                    out.push(Completion { label: name.clone(), kind, detail: header, def: Some(f.decl.span) });
+                }
             }
         }
         if let Val::Type(Ty::Union(uid)) = base {
@@ -3114,7 +3143,7 @@ impl Compiler {
 
     fn register_handler(&mut self, f: Rc<FuncVal>, span: Span) -> R<()> {
         let [param] = f.decl.params.as_slice() else {
-            return err(span, format!("handler `{}` must take exactly one event parameter, such as `e: df.Join`", f.name()));
+            return err(span, format!("handler `{}` must take exactly one event parameter, such as `e: df.events.Join`", f.name()));
         };
         let fenv = f.env.child();
         let ty = self.eval_type(&param.ty, &fenv)?;

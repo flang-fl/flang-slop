@@ -111,6 +111,9 @@
 - DiamondFire lists and dictionaries are typed native collections, provisionally `DfList(T)` and `DfDict(K, V)`, indexed from 0; the compiler converts to DiamondFire's 1-based indices. For now a struct inside a collection is stored as a dictionary from field name to value, except that a struct with a single runtime field is stored as that field's value; a later opt-in may store such collections as parallel lists. [Question 085, answer A with qualification](085_DiamondFire_lists_and_dictionaries.md)
 - Game data tables are defined in source and expanded at compile time, and the compiler also generates a runtime copy where code looks entries up by a runtime value. The runtime copy is inferred where code indexes a table with a runtime value ([Question 103](103_Runtime_copies_of_compile_time_tables.md)). [Question 086, answer C](086_Where_game_data_tables_live.md)
 - On DiamondFire, a standard-library call, provisionally `df.spawn(f, args...)`, runs an ordinary function as a process: the caller evaluates the arguments and continues without waiting, and the process keeps the caller's targets. This does not settle the language-wide concurrency model (Question 058). [Question 087, answer A](087_DiamondFire_processes.md)
+- On DiamondFire, the compiler splits any code line longer than 300 Minecraft blocks: runs of its blocks move into new functions called in their place, sharing the line's variables through variable parameters. [Question 104, answer A](104_Long_DiamondFire_code_lines.md)
+- On DiamondFire, each entity kind has its own standard-library type (such as an item display or an interaction entity), and traits describe the shared groups (`Entity`, and `Display` requiring `Entity`, ...) with default members, so a method exists only on the kinds it works with. Spawning returns the precise type; an entity of unknown kind, such as the one an event reports, has a general type that a checked conversion narrows. [Question 105, answer B with qualification](105_DiamondFire_entity_types.md)
+- The DiamondFire standard library keeps the names nearly every program uses flat in `df` (players, numbers, big numbers, lists, storage handles) and puts large specialised families in sub-files reached through their namespace, such as `df.events` and `df.entities`; programs alias them as needed (`comp ev = df.events;`). [Question 106, answer C](106_DiamondFire_std_sub_files.md)
 
 ## Question index
 
@@ -216,5 +219,8 @@
 - [101: How are compile-time sequences written?](101_Compile_time_sequences.md)
 - [102: How is a compile-time (unrolled) loop written?](102_Compile_time_loops.md)
 - [103: How does runtime code index a compile-time table?](103_Runtime_copies_of_compile_time_tables.md)
+- [104: What happens when a DiamondFire code line is too long?](104_Long_DiamondFire_code_lines.md)
+- [105: How do DiamondFire entities get types?](105_DiamondFire_entity_types.md)
+- [106: How is the DiamondFire standard library split into sub-files?](106_DiamondFire_std_sub_files.md)
 
 Decisions made in the question files will be reflected here as the language takes shape.

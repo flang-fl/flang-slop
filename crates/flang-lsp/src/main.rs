@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use flang::Analysis;
 use flang::df::ir::{LineKind, block_count, pretty};
+use flang::df::split;
 use flang::ast::{ExprKind, Item};
 use flang::sema::{COMPLETION_SENTINEL, Completion, CompletionKind as CK, INSTANCE_COMPLETION_SENTINEL};
 use flang::source::{Diag, FileId, SourceMap, Span};
@@ -111,7 +112,6 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
 /// Command behind the block-count code lenses: open a line's generated code.
 const SHOW_DF_CODE: &str = "flang.showDfCode";
 /// Lines longer than this are flagged (matches `flang build`).
-const LONG_LINE: usize = 150;
 /// Quiet time after an edit before diagnostics are recomputed.
 const DEBOUNCE: Duration = Duration::from_millis(250);
 
@@ -343,28 +343,6 @@ impl Server {
         for d in &analysis.diags {
             for (file, diag) in to_lsp(d, sources, &root, self.std_path.as_deref()) {
                 by_file.entry(file).or_default().push(diag);
-            }
-        }
-        for line in &analysis.compiler.lines {
-            let blocks = block_count(&line.ops) + 1;
-            if blocks <= LONG_LINE {
-                continue;
-            }
-            for src in &line.sources {
-                let Some(path) = sources.get(src.file).path.clone() else { continue };
-                if Some(path.as_path()) == self.std_path.as_deref() {
-                    continue;
-                }
-                by_file.entry(path).or_default().push(Diagnostic {
-                    range: span_range(sources, name_span(sources, *src)),
-                    severity: Some(DiagnosticSeverity::WARNING),
-                    source: Some("flang".into()),
-                    message: format!(
-                        "`{}` compiles to {blocks} blocks; check that it fits your plot's code area (or split it into functions)",
-                        line.name
-                    ),
-                    ..Default::default()
-                });
             }
         }
         let mut files: HashSet<PathBuf> = by_file.keys().cloned().collect();
@@ -711,13 +689,15 @@ impl Server {
                 LineKind::Function => "function",
                 LineKind::Process => "process",
             };
-            let warn = if blocks > LONG_LINE { "⚠ " } else { "" };
+            // Lines past the limit are split into functions when building.
+            let length = split::line_len(line);
+            let split = if length > split::MAX_LEN { " (split into functions)" } else { "" };
             for src in line.sources.iter().filter(|s| s.file == file) {
                 let range = span_range(&c.sources, name_span(&c.sources, *src));
                 lenses.push(CodeLens {
                     range,
                     command: Some(Command {
-                        title: format!("{warn}{kind} {} · {blocks} blocks", line.name),
+                        title: format!("{kind} {} · {blocks} blocks, {length} long{split}", line.name),
                         command: SHOW_DF_CODE.into(),
                         arguments: Some(vec![json(p.text_document.uri.as_str()), json(&line.name), json(kind)]),
                     }),

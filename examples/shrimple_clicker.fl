@@ -2,13 +2,13 @@ comp df = @import("df");
 comp money = df.PerPlayer(DfNum) { name = "money", saved = true };
 comp upgrade_level = df.PerPlayer(DfNum) { name = "upgrade_level", saved = true };
 
-fn on_right_click(e: df.RightClick) {
+fn on_right_click(e: df.events.RightClick) {
     let player = e.player();
     let gain = calculate_money_gain(player);
     money.add(player, gain);
     player.action_bar("You now have {money.get(player)} Moneys!");
 }
-fn on_left_click(e: df.LeftClick) {
+fn on_left_click(e: df.events.LeftClick) {
     let player = e.player();
     let price = upgrade_level.get(player) * 10;
     if money.get(player) < price {

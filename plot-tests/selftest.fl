@@ -582,11 +582,11 @@ fn start(p: df.Player) {
 
 // ---- events ---------------------------------------------------------------------
 
-fn on_join(e: df.Join) {
+fn on_join(e: df.events.Join) {
     e.player().send("<yellow>flang self-test: type <white>@test</white> to run the checks.");
 }
 
-fn on_chat(e: df.Chat) {
+fn on_chat(e: df.events.Chat) {
     let msg = e.message();
     if !df.starts_with(msg, "@") { return; }
     e.cancel();
@@ -617,7 +617,7 @@ fn on_chat(e: df.Chat) {
     return;
 }
 
-fn on_sneak(e: df.Sneak) {
+fn on_sneak(e: df.events.Sneak) {
     if expected.get() != "<sneak>" { return; }
     expected.set("");
     let p = e.player();

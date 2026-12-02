@@ -33,6 +33,7 @@ pub fn compile_df(path: &Path) -> Result<Compiler, (Compiler, Diag)> {
         for line in &mut compiler.lines {
             df::ir::optimize(line);
         }
+        df::split::split_long_lines(&mut compiler.lines);
         Ok(())
     })();
     match result {

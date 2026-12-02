@@ -107,7 +107,7 @@ class FlangColorSettingsPage : ColorSettingsPage {
         comp coins = df.PerPlayer(DfNum) { name = "coins", saved = true };
 
         /* Runs when a player right-clicks. */
-        fn on_click(e: df.RightClick) {
+        fn on_click(e: df.events.RightClick) {
             let p = e.player();
             coins.add(p, 1);
             p.send("<gold>You have {coins.get(p)} coins\n");

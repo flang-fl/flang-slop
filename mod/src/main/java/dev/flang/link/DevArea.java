@@ -5,6 +5,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
 import net.minecraft.world.level.block.entity.SignText;
 import net.minecraft.world.level.block.entity.SignTextSlot;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.HashMap;
@@ -45,6 +46,55 @@ final class DevArea {
         originZ = (int) (spawn.z - 10.5);
         floorY = spawn.y < 30 ? 5 : 50;
         FlangLink.LOG.info("code area: origin x={} z={}, floor y={}", originX, originZ, floorY);
+    }
+
+    /**
+     * Find the code area from its border, which Hypercube draws in stone at
+     * y = 49 (PlotUtil.drawDevBorder): a row along the area's first z, from
+     * its west edge across its width, and a column along its west edge. Its
+     * corner is the stone block with stone east and south of it but not
+     * west or north. The row's length is the area's width.
+     *
+     * The dev spawn alone is not reliable: DF does not always put the player
+     * on it (seen after a plot clear, 2026-12-02).
+     *
+     * @return whether the border was found near {@code around}
+     */
+    boolean locate(ClientLevel level, BlockPos around) {
+        final int y = 49;
+        BlockPos best = null;
+        for (int dz = -64; dz <= 64; dz++) {
+            for (int dx = -48; dx <= 48; dx++) {
+                BlockPos p = new BlockPos(around.getX() + dx, y, around.getZ() + dz);
+                if (!level.hasChunkAt(p) || !isBorder(level, p)) continue;
+                if (isBorder(level, p.west()) || isBorder(level, p.north())) continue;
+                if (run(level, p, 1, 0) < 10 || run(level, p, 0, 1) < 10) continue;
+                if (best == null || p.distSqr(around) < best.distSqr(around)) best = p;
+            }
+        }
+        if (best == null) return false;
+        int width = run(level, best, 1, 0);
+        codeWidth = width;
+        originX = best.getX() + width;
+        originZ = best.getZ();
+        FlangLink.LOG.info("code area from its border: origin x={} z={}, width {}", originX, originZ, width);
+        return true;
+    }
+
+    private static boolean isBorder(ClientLevel level, BlockPos p) {
+        var state = level.getBlockState(p);
+        return state.is(Blocks.STONE) || state.is(Blocks.NETHERITE_BLOCK);
+    }
+
+    /** How many border blocks in a row from {@code start} (included) along (dx, dz). */
+    private static int run(ClientLevel level, BlockPos start, int dx, int dz) {
+        int n = 0;
+        BlockPos p = start;
+        while (n < 400 && level.hasChunkAt(p) && isBorder(level, p)) {
+            n++;
+            p = p.offset(dx, 0, dz);
+        }
+        return n;
     }
 
     /** Text of a sign's first two front lines, or null. */

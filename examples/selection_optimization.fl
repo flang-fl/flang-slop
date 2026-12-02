@@ -1,6 +1,6 @@
 comp df = @import("df");
 
-fn join(e: df.Join) {
+fn join(e: df.events.Join) {
     let player = e.player();
     player.action_bar("Hello World");
     player.send("Hello World");

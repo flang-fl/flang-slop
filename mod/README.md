@@ -24,9 +24,12 @@ API. It works alongside CodeClient.
    Clicking one fills in the command (`/flang accept`, `/flang trust`, or
    `/flang cancel`), and pressing Enter runs it. Nothing is placed until you
    accept.
-3. If you are not in dev mode, the mod runs `/dev`. It reads the code area's
-   position from where dev mode puts you, so enter dev mode at least once
-   while the mod is loaded.
+3. If you are not in dev mode, the mod runs `/dev`. It then finds the code
+   area from the stone border DF draws around it at y = 49: the corner is the
+   stone block with border to its east and south only, and the border's first
+   row gives the area's width. If no border is found near you, it falls back
+   to where dev mode put you. DF doesn't always put you on the dev spawn; it
+   didn't after a plot clear.
 4. For each template, it looks for an existing line whose sign matches (same
    event or function name). It sneak-breaks that line and places the new
    template in its spot. Templates without an existing line go to the next
@@ -51,8 +54,9 @@ copies beside them.
 
 ## Not yet verified in game
 
-- The dev-spawn offsets used to find the code area (taken from CodeClient's
-  `Dev.setDevSpawn`).
+- Finding the code area from its border (from Hypercube's
+  `PlotUtil.drawDevBorder`). The dev-spawn offsets it replaces worked until a
+  plot clear moved where `/dev` puts you.
 - That a sneaking input packet sent right before breaking makes DF remove the
   whole line. CodeClient's source notes the same step as untested.
 - Flying in steps of 8 blocks per tick without the server rubber-banding you.

@@ -2,4 +2,5 @@
 
 pub mod dump;
 pub mod ir;
+pub mod split;
 pub mod template;

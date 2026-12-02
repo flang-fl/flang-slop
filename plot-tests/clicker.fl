@@ -97,7 +97,7 @@ fn per_second(p: df.Player) -> DfNum {
 
 // ---- events ---------------------------------------------------------------------
 
-fn on_join(e: df.Join) {
+fn on_join(e: df.events.Join) {
     let p = e.player();
     if started[p] == 0 {
         coins[p] = cn.clicker(0);
@@ -125,12 +125,12 @@ fn income(p: df.Player) {
     }
 }
 
-fn on_click(e: df.RightClick) {
+fn on_click(e: df.events.RightClick) {
     let p = e.player();
     coins[p] = coins[p].add(cn.clicker(per_click(p)));
 }
 
-fn on_chat(e: df.Chat) {
+fn on_chat(e: df.events.Chat) {
     let msg = e.message();
     if !df.starts_with(msg, "@") {
         return;

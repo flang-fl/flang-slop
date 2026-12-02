@@ -267,7 +267,7 @@ fn price(base: DfNum, growth: DfNum, lv: DfNum) -> Big { df.big(base) * df.big(g
 
 // ---- striking -----------------------------------------------------------------------
 
-fn on_strike(e: df.RightClick) {
+fn on_strike(e: df.events.RightClick) {
     let p = e.player();
     let s = stats[p];
     strikes[p] += 1;
@@ -308,7 +308,7 @@ fn earn(p: df.Player, amount: Big) {
     run_sparks[p] = run_sparks[p] + amount;
 }
 
-fn on_sneak(e: df.Sneak) {
+fn on_sneak(e: df.events.Sneak) {
     let p = e.player();
     if star_ticks[p] > 0 {
         star_ticks[p] = 0;
@@ -499,12 +499,6 @@ fn draw_main(p: df.Player) {
         df.icon("gray_dye").named("<dark_gray>Runes").line("<gray>Reforge once to open.")
     };
     p.set_menu_item(SLOT_RUNES, runes_icon.plain());
-    draw_main_lower(p);
-}
-
-// The bottom half of the main menu: records, the resets, and help. (A
-// separate function to keep each code line short.)
-fn draw_main_lower(p: df.Player) {
     p.set_menu_item(SLOT_STATS, df.icon("book").named("<white><b>Records")
         .line("<gray>Strikes: <white>{strikes[p]}")
         .line("<gray>Stars caught: <white>{stars_caught[p]}")
@@ -654,7 +648,7 @@ inline fn slot_of(comp table: List(Upgrade), id: DfString) -> DfNum {
     slot
 }
 
-fn on_menu_click(e: df.ClickMenuSlot) {
+fn on_menu_click(e: df.events.ClickMenuSlot) {
     let p = e.player();
     let item = e.clicked_item();
     match df.item_tag(item, DO) {
@@ -691,7 +685,7 @@ fn on_menu_click(e: df.ClickMenuSlot) {
 
 // ---- events ------------------------------------------------------------------------
 
-fn on_join(e: df.Join) {
+fn on_join(e: df.events.Join) {
     let p = e.player();
     migrate(p);
     heat[p] = 0;
@@ -703,7 +697,7 @@ fn on_join(e: df.Join) {
 }
 
 // F opens the menu.
-fn on_menu_key(e: df.SwapHands) {
+fn on_menu_key(e: df.events.SwapHands) {
     e.cancel();
     open_main(e.player());
 }

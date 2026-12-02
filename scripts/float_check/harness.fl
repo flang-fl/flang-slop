@@ -21,7 +21,7 @@ fn h32_from(x: DfNum) -> DfNum { df.f32(x).bits }
 fn h32_to_f64(a: DfNum) -> DfNum { df.f32_bits(a).to_f64().bits }
 fn h64_pow(a: DfNum, n: DfNum) -> DfNum { df.f64_bits(a).pow(n).bits }
 fn h32_pow(a: DfNum, n: DfNum) -> DfNum { df.f32_bits(a).pow(n).bits }
-fn on_join(e: df.Join) {
+fn on_join(e: df.events.Join) {
     let x = df.random(1, 2);
     _ = h64_add(x, x); _ = h64_sub(x, x); _ = h64_mul(x, x); _ = h64_div(x, x);
     if h64_lt(x, x) || h64_le(x, x) || h64_eq(x, x) || h64_ge(x, x) { df.broadcast("."); }

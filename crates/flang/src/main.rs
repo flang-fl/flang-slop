@@ -185,9 +185,10 @@ fn build(file: &Path, target: Target, output: Option<PathBuf>, print: bool, deli
     }
     for line in &compiler.lines {
         let blocks = block_count(&line.ops) + 1;
-        println!("  {:<28} {:>4} blocks", format!("{:?} {}", line.kind, line.name), blocks);
-        if blocks > 150 {
-            eprintln!("warning: `{}` is {blocks} blocks long; check that it fits your plot's code area", line.name);
+        let length = flang::df::split::line_len(line);
+        println!("  {:<28} {:>4} blocks, {:>3} long", format!("{:?} {}", line.kind, line.name), blocks, length);
+        if length > flang::df::split::MAX_LEN {
+            eprintln!("warning: `{}` is {length} Minecraft blocks long and could not be split below {}", line.name, flang::df::split::MAX_LEN);
         }
         if print {
             println!("{}", pretty(line));

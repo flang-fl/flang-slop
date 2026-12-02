@@ -341,11 +341,11 @@ fn run(p: df.Player, n: DfNum) {
     running.set(0);
 }
 
-fn on_join(e: df.Join) {
+fn on_join(e: df.events.Join) {
     e.player().send("<yellow>flang benchmark: type <white>@bench</white>, <white>@bench small</white> or <white>@bench large</white>.");
 }
 
-fn on_chat(e: df.Chat) {
+fn on_chat(e: df.events.Chat) {
     let msg = e.message();
     if !df.starts_with(msg, "@bench") { return; }
     e.cancel();

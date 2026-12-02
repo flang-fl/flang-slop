@@ -1,0 +1,278 @@
+// ---- entities (Questions 105, 106) ------------------------------------------
+//
+// The `df.entities` namespace. Each kind of entity is its own type, a wrapper
+// around the entity's UUID (like `df.Player`), so a method exists only on
+// the kinds DiamondFire applies it to (DF silently skips other kinds).
+// Traits give the shared methods: `Entity` for every entity, `Display` for
+// item, block and text displays.
+//
+//     comp ent = df.entities;
+//     let shown = ent.spawn_item_display(spot, df.item("player_head"));
+//     shown.set_scale(0.6, 0.6, 0.6);
+//     let hitbox = ent.spawn_interaction(spot, 1, 1);
+//     hitbox.set_tag("dive.item", "pearl");
+//
+// An entity an event reports (`e.entity()` in ClickEntity) is an
+// `AnyEntity`: it has the `Entity` methods, and `as_kind` narrows it.
+//
+// Each action selects the entity by UUID, acts, and resets the selection.
+
+// Every entity: tags, position, removal.
+comp Entity = trait {
+    // The entity's UUID.
+    fn uuid(self: Self) -> DfString;
+
+    inline fn select(self: Self) { @dfir select_obj "EntityUUID" args(uuid(self)); }
+
+    // Deletes the entity.
+    inline fn remove(self: Self) {
+        select(self);
+        @dfir entity_action "Remove";
+        reset_selection();
+    }
+    // Whether the entity still exists (it may have been removed).
+    inline fn exists(self: Self) -> bool {
+        select(self);
+        let value = @dfir if_entity "Exists" target "Selection";
+        reset_selection();
+        value
+    }
+    inline fn location(self: Self) -> DfLocation {
+        select(self);
+        let value = @dfir game_value "Location" target "Selection";
+        reset_selection();
+        value
+    }
+    inline fn teleport(self: Self, to: DfLocation) {
+        select(self);
+        @dfir entity_action "Teleport" args(to) tags(..default);
+        reset_selection();
+    }
+    inline fn set_velocity(self: Self, velocity: DfVector) {
+        select(self);
+        @dfir entity_action "SetVelocity" args(velocity) tags(..default);
+        reset_selection();
+    }
+    inline fn set_name(self: Self, name: DfStyled) {
+        select(self);
+        @dfir entity_action "SetName" args(name) tags(..default);
+        reset_selection();
+    }
+    inline fn set_glowing(self: Self, comp on: bool) {
+        select(self);
+        @if on {
+            @dfir entity_action "SetGlowing" tags("Glowing" = "Enable");
+        } else {
+            @dfir entity_action "SetGlowing" tags("Glowing" = "Disable");
+        }
+        reset_selection();
+    }
+    inline fn set_gravity(self: Self, comp on: bool) {
+        select(self);
+        @if on {
+            @dfir entity_action "SetGravity" tags("Gravity" = "Enable");
+        } else {
+            @dfir entity_action "SetGravity" tags("Gravity" = "Disable");
+        }
+        reset_selection();
+    }
+
+    // Custom tags: text stored on the entity under a name.
+    inline fn set_tag(self: Self, name: DfString, value: DfString) {
+        select(self);
+        @dfir entity_action "SetCustomTag" args(name, value);
+        reset_selection();
+    }
+    inline fn has_tag(self: Self, name: DfString) -> bool {
+        select(self);
+        let value = @dfir if_entity "HasCustomTag" target "Selection" args(name);
+        reset_selection();
+        value
+    }
+    // The tag's value, or `.None` if the entity has no tag of that name.
+    inline fn tag(self: Self, name: DfString) -> Option(DfString) {
+        select(self);
+        let has = @dfir if_entity "HasCustomTag" target "Selection" args(name);
+        let raw: DfString = @dfir entity_action "GetCustomTag" args(@out(DfString), name);
+        reset_selection();
+        let value: Option(DfString) = if has { .Some(raw) } else { .None };
+        value
+    }
+    inline fn remove_tag(self: Self, name: DfString) {
+        select(self);
+        @dfir entity_action "RemoveCustomTag" args(name);
+        reset_selection();
+    }
+};
+
+// Item, block and text displays: how they are drawn.
+comp Display = trait: Entity {
+    inline fn set_scale(self: Self, x: DfNum, y: DfNum, z: DfNum) {
+        self.select();
+        @dfir entity_action "DisplayScale" args(x, y, z);
+        reset_selection();
+    }
+    // Moves the drawing relative to the entity's position.
+    inline fn set_translation(self: Self, x: DfNum, y: DfNum, z: DfNum) {
+        self.select();
+        @dfir entity_action "DispTranslation" args(x, y, z);
+        reset_selection();
+    }
+    // How it turns towards the viewer: "Fixed", "Vertical", "Horizontal" or
+    // "Center" (always faces the viewer).
+    inline fn set_billboard(self: Self, comp mode: str) {
+        self.select();
+        @if mode == "Fixed" {
+            @dfir entity_action "DisplayBillboard" tags("Billboard Type" = "Fixed");
+        } else @if mode == "Vertical" {
+            @dfir entity_action "DisplayBillboard" tags("Billboard Type" = "Vertical");
+        } else @if mode == "Horizontal" {
+            @dfir entity_action "DisplayBillboard" tags("Billboard Type" = "Horizontal");
+        } else @if mode == "Center" {
+            @dfir entity_action "DisplayBillboard" tags("Billboard Type" = "Center");
+        } else {
+            @compile_error("a billboard mode is \"Fixed\", \"Vertical\", \"Horizontal\" or \"Center\", not \"{mode}\"");
+        }
+        reset_selection();
+    }
+    // How far away players can see it, in blocks.
+    inline fn set_view_range(self: Self, blocks: DfNum) {
+        self.select();
+        @dfir entity_action "DisplayViewRange" args(blocks);
+        reset_selection();
+    }
+    // Fixed light levels (0-15), instead of the light where it stands.
+    inline fn set_brightness(self: Self, block: DfNum, sky: DfNum) {
+        self.select();
+        @dfir entity_action "DisplayBrightness" args(block, sky);
+        reset_selection();
+    }
+    // How many ticks a teleport takes to show (smooth movement).
+    inline fn set_teleport_duration(self: Self, ticks: DfNum) {
+        self.select();
+        @dfir entity_action "DispTPDuration" args(ticks);
+        reset_selection();
+    }
+};
+
+// Shows an item, such as a player head.
+comp ItemDisplay = struct {
+    id: DfString,
+    // The stand-in item DiamondFire's Is Type condition uses for this kind.
+    comp df_type_item = "diamond_pickaxe";
+    impl Entity { inline fn uuid(self: Self) -> DfString { self.id } }
+    impl Display {}
+
+    inline fn set_item(self: Self, item: DfItem) {
+        self.select();
+        @dfir entity_action "IDisplayItem" args(item);
+        reset_selection();
+    }
+};
+
+// Shows a block.
+comp BlockDisplay = struct {
+    id: DfString,
+    comp df_type_item = "bricks";
+    impl Entity { inline fn uuid(self: Self) -> DfString { self.id } }
+    impl Display {}
+
+    inline fn set_block(self: Self, block: DfItem) {
+        self.select();
+        @dfir entity_action "BDisplayBlock" args(block);
+        reset_selection();
+    }
+};
+
+// Shows text.
+comp TextDisplay = struct {
+    id: DfString,
+    comp df_type_item = "name_tag";
+    impl Entity { inline fn uuid(self: Self) -> DfString { self.id } }
+    impl Display {}
+
+    inline fn set_text(self: Self, text: DfStyled) {
+        self.select();
+        @dfir entity_action "TDisplayText" args(text) tags(..default);
+        reset_selection();
+    }
+    inline fn set_see_through(self: Self, comp on: bool) {
+        self.select();
+        @if on {
+            @dfir entity_action "TDisplaySeeThru" tags("See-through" = "Enable");
+        } else {
+            @dfir entity_action "TDisplaySeeThru" tags("See-through" = "Disable");
+        }
+        reset_selection();
+    }
+    // The longest line in pixels before the text wraps.
+    inline fn set_line_width(self: Self, pixels: DfNum) {
+        self.select();
+        @dfir entity_action "TDisplayLineWidth" args(pixels);
+        reset_selection();
+    }
+};
+
+// An invisible hitbox that players can click (ClickEntity, LeftClickEntity).
+comp Interaction = struct {
+    id: DfString,
+    comp df_type_item = "carrot_on_a_stick";
+    impl Entity { inline fn uuid(self: Self) -> DfString { self.id } }
+
+    inline fn set_size(self: Self, width: DfNum, height: DfNum) {
+        self.select();
+        @dfir entity_action "InteractionSize" args(width, height);
+        reset_selection();
+    }
+    // Whether clicking it swings the player's hand and plays a sound.
+    inline fn set_responsive(self: Self, comp on: bool) {
+        self.select();
+        @if on {
+            @dfir entity_action "InteractResponse" tags("Responsive" = "Enable");
+        } else {
+            @dfir entity_action "InteractResponse" tags("Responsive" = "Disable");
+        }
+        reset_selection();
+    }
+};
+
+// An entity of unknown kind, such as the one an event reports.
+comp AnyEntity = struct {
+    id: DfString,
+    impl Entity { inline fn uuid(self: Self) -> DfString { self.id } }
+
+    // This entity as kind `K` (`ItemDisplay`, `Interaction`, ...), or
+    // `.None` if it is another kind: DiamondFire's Is Type condition.
+    inline fn as_kind(self: Self, comp K: type) -> Option(K) {
+        self.select();
+        let is = @dfir if_entity "IsType" target "Selection" args(item(K.df_type_item));
+        reset_selection();
+        let value: Option(K) = if is { .Some(K { id = self.id }) } else { .None };
+        value
+    }
+};
+
+// An entity from its UUID, of unknown kind.
+inline fn by_uuid(uuid: DfString) -> AnyEntity { AnyEntity { id = uuid } }
+
+// The UUID of the entity spawned last.
+inline fn last_spawned() -> DfString { @dfir game_value "UUID" target "LastEntity" }
+
+inline fn spawn_item_display(at: DfLocation, item: DfItem) -> ItemDisplay {
+    @dfir game_action "SpawnItemDisp" args(at, item);
+    ItemDisplay { id = last_spawned() }
+}
+inline fn spawn_block_display(at: DfLocation, block: DfItem) -> BlockDisplay {
+    @dfir game_action "SpawnBlockDisp" args(at, block);
+    BlockDisplay { id = last_spawned() }
+}
+inline fn spawn_text_display(at: DfLocation, text: DfStyled) -> TextDisplay {
+    @dfir game_action "SpawnTextDisplay" args(at, text) tags(..default);
+    TextDisplay { id = last_spawned() }
+}
+// A clickable hitbox `width` blocks wide and `height` tall, which does not
+// respond visibly to clicks (see `set_responsive`).
+inline fn spawn_interaction(at: DfLocation, width: DfNum, height: DfNum) -> Interaction {
+    @dfir game_action "SpawnInteraction" args(at, width, height) tags(..default);
+    Interaction { id = last_spawned() }
+}

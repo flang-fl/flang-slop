@@ -11,7 +11,7 @@ fn hb_gt(am: DfNum, ae: DfNum, bm: DfNum, be: DfNum) -> bool { b(am, ae) > b(bm,
 fn hb_ge(am: DfNum, ae: DfNum, bm: DfNum, be: DfNum) -> bool { b(am, ae) >= b(bm, be) }
 fn hb_from(x: DfNum) -> df.Big { df.big(x) }
 fn hb_pow(am: DfNum, ae: DfNum, n: DfNum) -> df.Big { b(am, ae).pow(n) }
-fn on_join(e: df.Join) {
+fn on_join(e: df.events.Join) {
     let x = df.random(1, 2);
     let r = hb_add(x, x, x, x) + hb_sub(x, x, x, x) + hb_mul(x, x, x, x) + hb_div(x, x, x, x) + hb_from(x) + hb_pow(x, x, x);
     if hb_lt(x, x, r.m, r.e) || hb_le(x, x, x, x) || hb_gt(x, x, x, x) || hb_ge(x, x, x, x) { df.broadcast("."); }

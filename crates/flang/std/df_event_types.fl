@@ -1,0 +1,85 @@
+// ---- events (Questions 072, 106) ---------------------------------------------
+//
+// The `df.events` namespace. Each DiamondFire event is a zero-sized struct
+// type. A handler's parameter type selects its event:
+//
+//     comp ev = df.events;
+//     fn on_join(e: ev.Join) { e.player().send("Welcome!"); }
+//     comp build = comp fn(ctx: BuildContext) {
+//         match ctx { .DiamondFire(plot) => plot.handle(on_join), _ => {} }
+//     }
+
+comp PlayerEvent = comp fn(comp name: str, comp cancellable: bool) -> type {
+    struct {
+        comp df_block = "event";
+        comp df_event = name;
+
+        // The player the event happened to.
+        inline fn player(self: Self) -> Player {
+            Player { uuid = @dfir game_value "UUID" target "Default" }
+        }
+        inline fn cancel(self: Self) {
+            @if !cancellable { @compile_error("the {name} event cannot be cancelled"); }
+            @dfir game_action "CancelEvent";
+        }
+        // The entity the player clicked (ClickEntity and LeftClickEntity
+        // only): DiamondFire's Victim target. Its kind is not known, so it is
+        // an `AnyEntity`; narrow it with `as_kind`.
+        inline fn entity(self: Self) -> entities.AnyEntity {
+            @if name != "ClickEntity" && name != "LeftClickEntity" {
+                @compile_error("only the ClickEntity and LeftClickEntity events have a clicked entity; this is {name}");
+            }
+            entities.AnyEntity { id = @dfir game_value "UUID" target "Victim" }
+        }
+        // The clicked menu slot, counted from 0 (ClickMenuSlot only).
+        inline fn slot(self: Self) -> DfNum {
+            @if name != "ClickMenuSlot" { @compile_error("only the ClickMenuSlot event has a clicked slot; this is {name}"); }
+            let index: DfNum = @dfir game_value "Event Clicked Slot Index" target "Default";
+            index - 1
+        }
+        // The item in the clicked slot (ClickMenuSlot only).
+        inline fn clicked_item(self: Self) -> DfItem {
+            @if name != "ClickMenuSlot" { @compile_error("only the ClickMenuSlot event has a clicked item; this is {name}"); }
+            @dfir game_value "Event Clicked Slot Item" target "Default"
+        }
+        // A text tag of the clicked item (`Icon.tag`), or `.None` (ClickMenuSlot only).
+        inline fn clicked_tag(self: Self, tag: DfString) -> Option(DfString) {
+            @if name != "ClickMenuSlot" { @compile_error("only the ClickMenuSlot event has a clicked item; this is {name}"); }
+            let item: DfItem = @dfir game_value "Event Clicked Slot Item" target "Default";
+            item_tag(item, tag)
+        }
+        // How the slot was clicked: "left", "shift_left", "right",
+        // "shift_right", "double_left", "drop", "swap_hotbar", ...
+        // (ClickMenuSlot only).
+        inline fn click_type(self: Self) -> DfString {
+            @if name != "ClickMenuSlot" { @compile_error("only the ClickMenuSlot event has a click type; this is {name}"); }
+            @dfir game_value "Inventory Event Click Type" target "Default"
+        }
+        // A right click, with or without shift.
+        inline fn is_right_click(self: Self) -> bool {
+            @if name != "ClickMenuSlot" { @compile_error("only the ClickMenuSlot event has a click type; this is {name}"); }
+            // (Not `self.click_type()`: checking the std without a caller
+            // would then also report click_type's guard.)
+            let kind: DfString = @dfir game_value "Inventory Event Click Type" target "Default";
+            contains(kind, "right")
+        }
+
+        // The chat message the player sent (Chat event only).
+        inline fn message(self: Self) -> DfString {
+            @if name != "Chat" { @compile_error("only the Chat event has a message; this is {name}"); }
+            @dfir game_value "Event Message" target "Default"
+        }
+    }
+}
+
+comp GameEvent = comp fn(comp name: str, comp cancellable: bool) -> type {
+    struct {
+        comp df_block = "game_event";
+        comp df_event = name;
+
+        inline fn cancel(self: Self) {
+            @if !cancellable { @compile_error("the {name} event cannot be cancelled"); }
+            @dfir game_action "CancelEvent";
+        }
+    }
+}

@@ -102,7 +102,7 @@ fn coin_rush_example_builds_templates() {
 
 #[test]
 fn interpolation_uses_var_codes_and_styled_text() {
-    let out = text(&ok("fn h(e: df.RightClick) {
+    let out = text(&ok("fn h(e: df.events.RightClick) {
         let r = df.random(1, 6);
         e.player().send(\"<gold>You rolled {r}\");
     }"));
@@ -114,7 +114,7 @@ fn functions_return_through_variable_parameters() {
     let lines = ok("
         comp Pair = struct { a: DfNum, b: DfNum }
         fn pair(x: DfNum) -> Pair { Pair { a = x, b = x * 2 } }
-        fn h(e: df.RightClick) { let p = pair(df.random(1, 3)); e.player().send(\"{p.a} {p.b}\"); }");
+        fn h(e: df.events.RightClick) { let p = pair(df.random(1, 3)); e.player().send(\"{p.a} {p.b}\"); }");
     let out = text(&lines);
     assert!(out.contains("func \"pair\" (param ~r0: var, param ~r1: var, param x: num)"), "{out}");
     assert!(out.contains("call_func \"pair\" ($~"), "{out}");
@@ -124,8 +124,8 @@ fn functions_return_through_variable_parameters() {
 fn handlers_for_one_event_share_a_line() {
     let lines = compile_src(
         "comp df = @import(\"df\");
-        fn a(e: df.Join) { df.broadcast(\"a\"); }
-        fn b(e: df.Join) { df.broadcast(\"b\"); }
+        fn a(e: df.events.Join) { df.broadcast(\"a\"); }
+        fn b(e: df.events.Join) { df.broadcast(\"b\"); }
         comp build = comp fn(ctx: BuildContext) {
             match ctx { .DiamondFire(plot) => { plot.handle(a); plot.handle(b); } _ => {} }
         }",
@@ -141,7 +141,7 @@ fn storage_handles_lower_to_single_actions() {
     let out = text(&ok("
         comp score = df.Game(DfNum) { name = \"score\" };
         comp coins = df.PerPlayer(DfNum) { name = \"coins\", saved = true };
-        fn h(e: df.RightClick) { score.add(1); coins.add(e.player(), 5); }"));
+        fn h(e: df.events.RightClick) { score.add(1); coins.add(e.player(), 5); }"));
     assert!(out.contains("set_var \"+=\" (unsaved:score, 1)"), "{out}");
     assert!(out.contains("set_var \"+=\" (saved:%var(~1)/coins, 5)"), "{out}");
 }
@@ -150,19 +150,19 @@ fn storage_handles_lower_to_single_actions() {
 fn comp_functions_run_during_compilation() {
     let out = text(&ok("
         comp total = comp fn(n: i32) -> i32 { comp mut t = 0; for i in 0..n { t = t + i; } t }
-        fn h(e: df.Join) { e.player().send(\"{total(5)}\"); }"));
+        fn h(e: df.events.Join) { e.player().send(\"{total(5)}\"); }"));
     assert!(out.contains("styled\"10\""), "{out}");
 }
 
 #[test]
 fn comp_if_skips_the_unselected_branch() {
     ok("comp FLAG = false;
-        fn h(e: df.Join) { @if FLAG { this_name_does_not_exist(); } else { df.broadcast(\"ok\"); } }");
+        fn h(e: df.events.Join) { @if FLAG { this_name_does_not_exist(); } else { df.broadcast(\"ok\"); } }");
 }
 
 #[test]
 fn runtime_loops_and_conditions() {
-    let out = text(&ok("fn h(e: df.Sneak) {
+    let out = text(&ok("fn h(e: df.events.Sneak) {
         let mut n: DfNum = 0;
         while n < 3 && e.player().is_grounded() { n += 1; }
         for i in 0..n { df.broadcast(\"{i}\"); }
@@ -174,22 +174,24 @@ fn runtime_loops_and_conditions() {
 
 #[test]
 fn cancel_checks_the_event_at_compile_time() {
-    ok("fn h(e: df.RightClick) { e.cancel(); }");
-    fails("fn h(e: df.Join) { e.cancel(); }", "the Join event cannot be cancelled");
+    ok("fn h(e: df.events.RightClick) { e.cancel(); }");
+    fails("fn h(e: df.events.Join) { e.cancel(); }", "the Join event cannot be cancelled");
 }
 
 #[test]
 fn diagnostics() {
-    fails("fn h(e: df.Jion) {}", "did you mean `Join`");
-    fails("fn h(e: df.Join) { df.random(1, 2); }", "unused value of type `DfNum`");
-    fails("fn h(e: df.Join) { let x: DfNum = 1; let y = 2; let z = x + y; }", "mismatched operand types");
-    fails("fn h(e: df.Join) { let n: DfNum = 1; n = 2; }", "cannot assign to immutable binding");
-    fails("fn h(e: df.Join) { @dfir player_action \"SendMesage\"; }", "did you mean `SendMessage`");
-    fails("fn h(e: df.Join) { @dfir player_action \"Teleport\" args(1) tags(..default); }", "arguments");
-    fails("fn h(e: df.Join) { @dfir player_action \"Teleport\" args(df.loc(1, 2, 3)); }", "add `tags(..default)`");
-    fails("fn f(x: DfNum) -> DfNum { if x > 1 { return x; } x } fn h(e: df.Join) { _ = f(1); }", "every path");
+    fails("fn h(e: df.events.Jion) {}", "did you mean `Join`");
+    // Events live in `df.events` (Question 106); the old spelling says where.
+    fails("fn h(e: df.Join) {}", "it is in `df.events`");
+    fails("fn h(e: df.events.Join) { df.random(1, 2); }", "unused value of type `DfNum`");
+    fails("fn h(e: df.events.Join) { let x: DfNum = 1; let y = 2; let z = x + y; }", "mismatched operand types");
+    fails("fn h(e: df.events.Join) { let n: DfNum = 1; n = 2; }", "cannot assign to immutable binding");
+    fails("fn h(e: df.events.Join) { @dfir player_action \"SendMesage\"; }", "did you mean `SendMessage`");
+    fails("fn h(e: df.events.Join) { @dfir player_action \"Teleport\" args(1) tags(..default); }", "arguments");
+    fails("fn h(e: df.events.Join) { @dfir player_action \"Teleport\" args(df.loc(1, 2, 3)); }", "add `tags(..default)`");
+    fails("fn f(x: DfNum) -> DfNum { if x > 1 { return x; } x } fn h(e: df.events.Join) { _ = f(1); }", "every path");
     fails("fn h(x: DfNum) {}", "not a DiamondFire event type");
-    fails("fn h(e: df.Join) { let s: str = \"x\"; let mut t = s; }", "no DiamondFire runtime representation");
+    fails("fn h(e: df.events.Join) { let s: str = \"x\"; let mut t = s; }", "no DiamondFire runtime representation");
 }
 
 #[test]
@@ -211,8 +213,8 @@ fn analyze_src(src: &str) -> (flang::Analysis, String) {
 fn analysis_reports_unreached_functions_and_resolves_names() {
     let src = format!(
         "comp df = @import(\"df\");
-        fn h(e: df.Join) {{ let p = e.player(); p.send(\"hi\"); }}
-        fn unused(e: df.Leave) {{ e.cancel(); }}
+        fn h(e: df.events.Join) {{ let p = e.player(); p.send(\"hi\"); }}
+        fn unused(e: df.events.Leave) {{ e.cancel(); }}
         {BUILD}"
     );
     let (a, src) = analyze_src(&src);
@@ -227,7 +229,7 @@ fn analysis_reports_unreached_functions_and_resolves_names() {
 fn analysis_completes_members() {
     let src = format!(
         "comp df = @import(\"df\");
-        fn h(e: df.Join) {{ e.player().{} }}
+        fn h(e: df.events.Join) {{ e.player().{} }}
         {BUILD}",
         flang::sema::COMPLETION_SENTINEL
     );
@@ -252,7 +254,7 @@ fn analysis_checks_uncalled_inline_fns_and_struct_methods() {
         }}
         inline fn shout(p: df.Player) {{ p.nonexistent(); }}
         inline fn label(comp s: str) {{ this_is_not_checked(); }}
-        fn h(e: df.Join) {{}}
+        fn h(e: df.events.Join) {{}}
         {BUILD}"
     ));
     let messages: Vec<_> = a.diags.iter().map(|d| d.message.as_str()).collect();
@@ -290,7 +292,7 @@ fn selftest_plot_compiles() {
 fn analysis_recovers_after_errors_and_offers_fixes() {
     let (a, src) = analyze_src(&format!(
         "comp df = @import(\"df\");
-        fn h(e: df.Join) {{
+        fn h(e: df.events.Join) {{
             let p = e.player();
             let broken = p.nonexistent();
             broken.send(\"no cascade\");
@@ -338,7 +340,7 @@ fn analysis_recovers_after_errors_and_offers_fixes() {
 fn unused_value_at_the_end_of_a_unit_function() {
     let (a, src) = analyze_src(&format!(
         "comp df = @import(\"df\");
-        fn h(e: df.Join) {{ e.player().health() }}
+        fn h(e: df.events.Join) {{ e.player().health() }}
         {BUILD}"
     ));
     let d = a.diags.iter().find(|d| d.message.contains("unused value of type `DfNum`")).expect("unused value reported");
@@ -352,7 +354,7 @@ fn spawn_starts_a_process_with_copied_arguments() {
     let src = format!(
         "comp df = @import(\"df\");
         fn tick(p: df.Player, n: DfNum) {{ while p.is_on_plot() {{ p.send(\"{{n}}\"); df.wait(20); }} }}
-        fn h(e: df.Join) {{ df.spawn(tick, e.player(), 3); }}
+        fn h(e: df.events.Join) {{ df.spawn(tick, e.player(), 3); }}
         {BUILD}"
     );
     let c = compile_src(&src).unwrap();
@@ -369,7 +371,7 @@ fn spawn_starts_a_process_with_copied_arguments() {
     let e = compile_src(&format!(
         "comp df = @import(\"df\");
         inline fn tick() {{}}
-        fn h(e: df.Join) {{ df.spawn(tick); }}
+        fn h(e: df.events.Join) {{ df.spawn(tick); }}
         {BUILD}"
     ))
     .unwrap_err();
@@ -377,7 +379,7 @@ fn spawn_starts_a_process_with_copied_arguments() {
     let e = compile_src(&format!(
         "comp df = @import(\"df\");
         fn value() -> DfNum {{ df.random(1, 2) }}
-        fn h(e: df.Join) {{ df.spawn(value); }}
+        fn h(e: df.events.Join) {{ df.spawn(value); }}
         {BUILD}"
     ))
     .unwrap_err();
@@ -388,7 +390,7 @@ fn spawn_starts_a_process_with_copied_arguments() {
 fn big_numbers_compile_to_struct_method_functions() {
     let lines = compile_src(&format!(
         "comp df = @import(\"df\");
-        fn h(e: df.Join) {{
+        fn h(e: df.events.Join) {{
             let price = df.big_sci(1.5, 30) * df.big(1.15).pow(df.random(1, 100));
             if price > 1000 {{ e.player().send(\"{{price.display()}}\"); }}
         }}
@@ -408,7 +410,7 @@ fn big_numbers_compile_to_struct_method_functions() {
 fn raw_numbers_and_software_floats() {
     let lines = compile_src(&format!(
         "comp df = @import(\"df\");
-        fn h(e: df.Join) {{
+        fn h(e: df.events.Join) {{
             let x = df.random(1, 2);
             let y = x + @df_raw(-1) + @df_raw(52);
             let z = df.f64(y) * df.f64(x) + df.f64_bits(@df_raw(4607182418800017408));
@@ -426,7 +428,7 @@ fn raw_numbers_and_software_floats() {
     }
     // 64-bit Bitwise on raw values.
     assert!(text.contains("Bit Precision") || text.contains("64-bit"), "{text}");
-    fails("fn h(e: df.Join) { e.player().send(\"{@df_raw(9223372036854775808)}\"); }", "fits in 64 signed bits");
+    fails("fn h(e: df.events.Join) { e.player().send(\"{@df_raw(9223372036854775808)}\"); }", "fits in 64 signed bits");
 }
 
 const V2: &str = "comp V2 = struct {
@@ -443,7 +445,7 @@ fn user_types_get_operators_from_std_traits() {
         "{V2}
         comp Scale = trait {{ fn scale(self: Self) -> DfNum; inline fn twice(self: Self) -> DfNum {{ scale(self) * 2 }} }};
         impl Scale for V2 {{ fn scale(self: Self) -> DfNum {{ self.x + self.y }} }}
-        fn h(e: df.Join) {{
+        fn h(e: df.events.Join) {{
             let a = V2 {{ x = df.random(1, 2), y = 1 }};
             let mut b = a + a * 3;
             b += a;
@@ -459,9 +461,9 @@ fn user_types_get_operators_from_std_traits() {
 
 #[test]
 fn trait_implementation_errors() {
-    let case = |body: &str| handler(&format!("{body}\nfn h(e: df.Join) {{}}")).unwrap_err();
+    let case = |body: &str| handler(&format!("{body}\nfn h(e: df.events.Join) {{}}")).unwrap_err();
     let use_op = |decls: &str, expr: &str| {
-        handler(&format!("{decls}\nfn h(e: df.Join) {{ let a = V2 {{ x = df.random(1, 2), y = 1 }}; let r = {expr}; }}")).unwrap_err()
+        handler(&format!("{decls}\nfn h(e: df.events.Join) {{ let a = V2 {{ x = df.random(1, 2), y = 1 }}; let r = {expr}; }}")).unwrap_err()
     };
     // Question 030: every required member needs a witness.
     let e = case("comp T = trait { fn f(self: Self) -> DfNum; fn g(self: Self); };\ncomp S = struct { x: DfNum };\nimpl T for S { fn f(self: Self) -> DfNum { 1 } }");
@@ -507,7 +509,7 @@ fn runtime_unions_lower_to_numbers() {
         fn cmp3(a: DfNum, b: DfNum) -> Ord3 { if a < b { .Less } else if a == b { .Equal } else { .Greater } }
         inline fn worse(o: Ord3) -> bool { match o { .Less => true, _ => false } }
         fn shoot(x: DfNum) -> Shot { if x > 1 { Shot.Hit(HitInfo { dmg = x, crit = x > 5 }) } else { .Miss } }
-        fn h(e: df.Join) {
+        fn h(e: df.events.Join) {
             let x = df.random(1, 10);
             let mut f = Fighter { hp = 20, last = .None };
             f.last = .Some(cmp3(x, 5));
@@ -525,7 +527,7 @@ fn runtime_unions_lower_to_numbers() {
     // An unsupported payload is reported at the type.
     let e = handler("comp U = union { No, At: DfLocation };
         fn f(x: DfNum) -> U { if x > 1 { .No } else { U.At(df.loc(x, 1, 1)) } }
-        fn h(e: df.Join) { _ = f(df.random(1, 2)); }").unwrap_err();
+        fn h(e: df.events.Join) { _ = f(df.random(1, 2)); }").unwrap_err();
     assert!(e.contains("not supported yet"), "{e}");
 }
 
@@ -542,7 +544,7 @@ fn associated_types_required_traits_and_the_orphan_rule() {
             impl df.Order {{ inline fn compare(self: Self, o: Self) -> df.Option(df.Ordering) {{ .Some(df.ordering(self.n - o.n)) }} }}
             impl df.TotalOrder {{ inline fn total_compare(self: Self, o: Self) -> df.Ordering {{ df.ordering(self.n - o.n) }} }}
         }};
-        fn h(e: df.Join) {{
+        fn h(e: df.events.Join) {{
             let a = V2 {{ x = df.random(1, 2), y = 1 }};
             let b = 2 * a;
             let r = Rank {{ n = b.x }};
@@ -556,15 +558,15 @@ fn associated_types_required_traits_and_the_orphan_rule() {
     // The witness's result must be the associated type.
     let e = handler(&format!("{V2}
         impl df.Mul(V2) for DfNum {{ comp Out = DfNum; inline fn mul(self: DfNum, v: V2) -> V2 {{ v }} }}
-        fn h(e: df.Join) {{ let v = V2 {{ x = 1, y = 2 }}; let t = 2 * v; }}")).unwrap_err();
+        fn h(e: df.events.Join) {{ let v = V2 {{ x = 1, y = 2 }}; let t = 2 * v; }}")).unwrap_err();
     assert!(e.contains("must return `DfNum` to match the trait"), "{e}");
     // Question 094: a total order requires total equality and the partial order.
     let e = handler("comp R = struct { n: DfNum, impl df.TotalOrder { inline fn total_compare(self: Self, o: Self) -> df.Ordering { df.ordering(self.n - o.n) } } };
-        fn h(e: df.Join) { let r = R { n = 1 }; _ = r.total_compare(r); }").unwrap_err();
+        fn h(e: df.events.Join) { let r = R { n = 1 }; _ = r.total_compare(r); }").unwrap_err();
     assert!(e.contains("which requires `TotalEquality`"), "{e}");
     // Question 095: neither `df.Mul` nor `DfNum` is declared in this file.
     let e = handler("impl df.Mul(DfString) for DfNum { comp Out = DfString; inline fn mul(self: DfNum, s: DfString) -> DfString { s } }
-        fn h(e: df.Join) {}").unwrap_err();
+        fn h(e: df.events.Join) {}").unwrap_err();
     assert!(e.contains("must be implemented in the file that declares `Mul`, `DfNum` or one of the trait's argument types"), "{e}");
 }
 
@@ -573,24 +575,24 @@ fn question_mark_returns_none_early() {
     let lines = handler(
         "fn half(x: DfNum) -> df.Option(DfNum) { if x % 2 == 0 { .Some(x / 2) } else { .None } }
         fn quarter(x: DfNum) -> df.Option(DfNum) { .Some(half(half(x)?)?) }
-        fn h(e: df.Join) { match quarter(df.random(1, 8)) { .Some(v) => e.player().send(\"{v}\"), .None => {} } }",
+        fn h(e: df.events.Join) { match quarter(df.random(1, 8)) { .Some(v) => e.player().send(\"{v}\"), .None => {} } }",
     )
     .unwrap();
     let text: String = lines.iter().map(pretty).collect();
     assert_eq!(text.matches("control \"Return\"").count(), 2, "{text}");
     // Only on an `Option`.
-    let e = handler("fn f(x: DfNum) -> df.Option(DfNum) { .Some(x?) }\nfn h(e: df.Join) { _ = f(1); }").unwrap_err();
+    let e = handler("fn f(x: DfNum) -> df.Option(DfNum) { .Some(x?) }\nfn h(e: df.events.Join) { _ = f(1); }").unwrap_err();
     assert!(e.contains("`?` needs an `Option(...)` value, found `DfNum`"), "{e}");
     // A user union that looks like `Option` is not one (Question 097: the std's union).
     let e = handler("comp Maybe = union { None, Some: DfNum };
-        fn f(x: Maybe) -> df.Option(DfNum) { .Some(x?) }\nfn h(e: df.Join) { _ = f(.None); }").unwrap_err();
+        fn f(x: Maybe) -> df.Option(DfNum) { .Some(x?) }\nfn h(e: df.events.Join) { _ = f(.None); }").unwrap_err();
     assert!(e.contains("`?` needs an `Option(...)` value, found `Maybe`"), "{e}");
     // Only where the function returns an `Option`.
     let e = handler("fn half(x: DfNum) -> df.Option(DfNum) { .Some(x) }
-        fn f(x: DfNum) -> DfNum { half(x)? }\nfn h(e: df.Join) { _ = f(1); }").unwrap_err();
+        fn f(x: DfNum) -> DfNum { half(x)? }\nfn h(e: df.events.Join) { _ = f(1); }").unwrap_err();
     assert!(e.contains("must return an `Option(...)`; it returns `DfNum`"), "{e}");
     let e = handler("fn half(x: DfNum) -> df.Option(DfNum) { .Some(x) }
-        fn h(e: df.Join) { let v = half(df.random(1, 2))?; }").unwrap_err();
+        fn h(e: df.events.Join) { let v = half(df.random(1, 2))?; }").unwrap_err();
     assert!(e.contains("must return an `Option(...)`"), "{e}");
 }
 
@@ -599,7 +601,7 @@ fn lists_and_dictionaries() {
     let lines = handler(
         "comp Upgrade = struct { name: DfString, cost: DfNum };
         fn add_gear(mut gear: DfList(DfString), item: DfString) { gear.push(item); }
-        fn h(e: df.Join) {
+        fn h(e: df.events.Join) {
             let mut gear = df.list(DfString);
             add_gear(mut gear, \"sword\");
             gear[0] = \"axe\";
@@ -623,21 +625,21 @@ fn lists_and_dictionaries() {
     // Reading through a method does not copy the list.
     assert!(!text.contains("= ($~1, $gear)") && !text.contains("\"=\" ($~2, $gear)"), "{text}");
 
-    let e = handler("fn h(e: df.Join) { let xs = df.list(DfNum); xs.push(1); }").unwrap_err();
+    let e = handler("fn h(e: df.events.Join) { let xs = df.list(DfNum); xs.push(1); }").unwrap_err();
     assert!(e.contains("takes `mut self`, so it needs a variable declared with `let mut`"), "{e}");
-    let e = handler("fn f(mut xs: DfList(DfNum)) { xs.push(1); }\nfn h(e: df.Join) { let mut xs = df.list(DfNum); f(xs); }").unwrap_err();
+    let e = handler("fn f(mut xs: DfList(DfNum)) { xs.push(1); }\nfn h(e: df.events.Join) { let mut xs = df.list(DfNum); f(xs); }").unwrap_err();
     assert!(e.contains("mark the argument `mut`"), "{e}");
-    let e = handler("fn f(xs: DfList(DfNum)) {}\nfn h(e: df.Join) { let mut xs = df.list(DfNum); f(mut xs); }").unwrap_err();
+    let e = handler("fn f(xs: DfList(DfNum)) {}\nfn h(e: df.events.Join) { let mut xs = df.list(DfNum); f(mut xs); }").unwrap_err();
     assert!(e.contains("is not `mut`; remove `mut` here"), "{e}");
     // Question 098: exclusive access during the call.
     let e = handler(
-        "fn f(mut a: DfList(DfNum), b: DfList(DfNum)) { a.push(b[0]); }\nfn h(e: df.Join) { let mut xs = df.list(DfNum); f(mut xs, xs); }",
+        "fn f(mut a: DfList(DfNum), b: DfList(DfNum)) { a.push(b[0]); }\nfn h(e: df.events.Join) { let mut xs = df.list(DfNum); f(mut xs, xs); }",
     )
     .unwrap_err();
     assert!(e.contains("passed to `f` as `mut` and also used in another argument"), "{e}");
-    let e = handler("fn h(e: df.Join) { let d = df.dict(DfNum, DfNum); }").unwrap_err();
+    let e = handler("fn h(e: df.events.Join) { let d = df.dict(DfNum, DfNum); }").unwrap_err();
     assert!(e.contains("dictionary keys must be `DfString`"), "{e}");
-    let e = handler("fn h(e: df.Join) { let x: DfNum = 3; _ = x[0]; }").unwrap_err();
+    let e = handler("fn h(e: df.events.Join) { let x: DfNum = 3; _ = x[0]; }").unwrap_err();
     assert!(e.contains("cannot be indexed"), "{e}");
 }
 
@@ -648,7 +650,7 @@ fn stored_values_are_places() {
         comp profiles = df.PerPlayer(Profile) { name = \"profile\", saved = true };
         comp coins = df.PerPlayer(DfNum) { name = \"coins\", saved = true };
         fn add_gear(mut gear: DfList(DfString), item: DfString) { gear.push(item); }
-        fn h(e: df.Join) {
+        fn h(e: df.events.Join) {
             let p = e.player();
             profiles[p].gear.push(\"sword\");
             add_gear(mut profiles[p].gear, \"shield\");
@@ -665,13 +667,13 @@ fn stored_values_are_places() {
     assert!(text.contains("\"+=\" (saved:%var(~1)/coins, 5)"), "{text}");
 
     let e = handler(
-        "comp coins = df.PerPlayer(DfList(DfNum)) { name = \"c\", saved = true };\nfn h(e: df.Join) { coins.get(e.player()).push(1); }",
+        "comp coins = df.PerPlayer(DfList(DfNum)) { name = \"c\", saved = true };\nfn h(e: df.events.Join) { coins.get(e.player()).push(1); }",
     )
     .unwrap_err();
     assert!(e.contains("`handle[key].method(...)`, not `handle.get(key)`"), "{e}");
-    let e = handler("fn f(x: DfNum) -> mut DfNum { x }\nfn h(e: df.Join) { _ = f(1); }").unwrap_err();
+    let e = handler("fn f(x: DfNum) -> mut DfNum { x }\nfn h(e: df.events.Join) { _ = f(1); }").unwrap_err();
     assert!(e.contains("only an `inline fn` called at runtime can"), "{e}");
-    let e = handler("inline fn f(x: DfNum) -> mut DfNum { x + 1 }\nfn h(e: df.Join) { _ = f(1); }").unwrap_err();
+    let e = handler("inline fn f(x: DfNum) -> mut DfNum { x + 1 }\nfn h(e: df.events.Join) { _ = f(1); }").unwrap_err();
     assert!(e.contains("must end with a place"), "{e}");
 }
 
@@ -683,7 +685,7 @@ fn compile_time_tables() {
             Upgrade { name = \"Tank\", price = 50, growth = 1.15 },
             Upgrade { name = \"Fins\", price = 120, growth = 1.25 },
         ];
-        fn h(e: df.Join) {
+        fn h(e: df.events.Join) {
             let p = e.player();
             @for u in UPGRADES { p.send(\"{u.name}: {u.price}\"); }
             let slot = df.random(0, 1);
@@ -699,20 +701,20 @@ fn compile_time_tables() {
     assert!(text.contains("CreateList\" ($~") && text.contains(", 50, 120)"), "{text}");
     assert!(!text.contains("1.15"), "{text}");
 
-    let e = handler("comp XS = [1, 2];\nfn h(e: df.Join) { for x in XS {} }").unwrap_err();
+    let e = handler("comp XS = [1, 2];\nfn h(e: df.events.Join) { for x in XS {} }").unwrap_err();
     assert!(e.contains("write `@for`"), "{e}");
-    let e = handler("comp XS = [1, 2];\nfn h(e: df.Join) { comp Y = XS[2]; }").unwrap_err();
+    let e = handler("comp XS = [1, 2];\nfn h(e: df.events.Join) { comp Y = XS[2]; }").unwrap_err();
     assert!(e.contains("outside this list of 2"), "{e}");
-    let e = handler("comp XS = [1, 2];\nfn h(e: df.Join) { let i = df.random(0, 1); _ = XS[i]; }").unwrap_err();
+    let e = handler("comp XS = [1, 2];\nfn h(e: df.events.Join) { let i = df.random(0, 1); _ = XS[i]; }").unwrap_err();
     assert!(e.contains("needs DiamondFire types in its elements"), "{e}");
-    let e = handler("fn h(e: df.Join) { let x = df.random(0, 1); comp XS = [x]; }").unwrap_err();
+    let e = handler("fn h(e: df.events.Join) { let x = df.random(0, 1); comp XS = [x]; }").unwrap_err();
     assert!(e.contains("known during compilation"), "{e}");
 }
 
 #[test]
 fn menus_and_icons() {
     let lines = handler(
-        "fn h(e: df.Join) {
+        "fn h(e: df.events.Join) {
             let p = e.player();
             p.open_menu(\"<gold>Shop\", 6);
             let n = df.random(1, 5);
@@ -728,7 +730,7 @@ fn menus_and_icons() {
     // Item tags: the dump's argument groups allow (VARIABLE, ITEM?, TEXT)
     // followed by a NUMBER or TEXT value.
     let lines = handler(
-        "fn h(e: df.ClickMenuSlot) {
+        "fn h(e: df.events.ClickMenuSlot) {
             let tagged = df.icon(\"stone\").tag(\"do\", \"buy\");
             match e.clicked_tag(\"do\") {
                 .Some(a) => { e.player().send(\"{a}\"); }
@@ -745,8 +747,88 @@ fn menus_and_icons() {
     for want in ["\"SetItemTag\" ($~", "\"do\", \"buy\")", "Event Clicked Slot Item", "GetItemTag", "VarIsType"] {
         assert!(text.contains(want), "{want}\n{text}");
     }
-    let e = handler("fn h(e: df.Join) { e.player().open_menu(\"x\", 4); }").unwrap_err();
+    let e = handler("fn h(e: df.events.Join) { e.player().open_menu(\"x\", 4); }").unwrap_err();
     assert!(e.contains("3 or 6 rows"), "{e}");
-    let e = handler("fn h(e: df.Join) { _ = e.slot(); }").unwrap_err();
+    let e = handler("fn h(e: df.events.Join) { _ = e.slot(); }").unwrap_err();
     assert!(e.contains("only the ClickMenuSlot event has a clicked slot"), "{e}");
+}
+
+#[test]
+fn long_lines_are_split_below_300_blocks() {
+    use flang::df::split::{MAX_LEN, line_len};
+    let many = (0..160).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
+    let lines = ok(&format!(
+        "fn total(n: DfNum) -> DfNum {{
+            let mut acc: DfNum = 0;
+            for k in 0..n {{
+                @for i in [{many}] {{ acc = (acc * 7 + k + @num(i)) % 1013; }}
+                if k >= 4 {{ break; }}
+            }}
+            if acc > 500 {{
+                return acc;
+            }}
+            @for i in [{many}] {{ acc = (acc * 3 + @num(i)) % 1009; }}
+            return acc;
+        }}
+        fn h(e: df.events.Join) {{
+            let p = e.player();
+            @for i in [{many}] {{ p.send(\"{{i}}: {{total(@num(i))}}\"); }}
+        }}"
+    ));
+    for line in &lines {
+        assert!(line_len(line) <= MAX_LEN, "`{}` is {} long", line.name, line_len(line));
+    }
+    let names: Vec<&str> = lines.iter().map(|l| l.name.as_str()).collect();
+    assert!(names.contains(&"total~1") && names.contains(&"Join~1"), "{names:?}");
+    let t = text(&lines);
+    // The moved runs share `acc` and `k` with their line by reference.
+    assert!(t.contains("param acc: var") && t.contains("param k: var"), "{t}");
+    // `return` and `break` stay in the line they leave.
+    let total = lines.iter().find(|l| l.name == "total").unwrap();
+    let own = pretty(total);
+    assert!(own.contains("\"Return\"") && own.contains("\"StopRepeat\""), "{own}");
+}
+
+#[test]
+fn entities_have_a_type_per_kind() {
+    let t = text(&ok("comp ent = df.entities;
+        fn h(e: df.events.ClickEntity) {
+            let spot = e.player().location();
+            let shown = ent.spawn_item_display(spot, df.item(\"player_head\"));
+            shown.set_scale(0.6, 0.6, 0.6);
+            shown.set_billboard(\"Center\");
+            let hitbox = ent.spawn_interaction(spot, 1, 1);
+            hitbox.set_tag(\"dive.item\", \"pearl\");
+            let target = e.entity();
+            match target.tag(\"dive.item\") {
+                .Some(id) => { e.player().send(\"{id}\"); target.remove(); }
+                .None => {}
+            }
+            match target.as_kind(ent.Interaction) {
+                .Some(i) => { i.set_size(2, 2); }
+                .None => {}
+            }
+        }"));
+    for needle in [
+        "game_action \"SpawnItemDisp\"",
+        "<UUID @LastEntity>",
+        "<UUID @Victim>",
+        "select_obj \"EntityUUID\"",
+        "entity_action \"DisplayScale\" (0.6, 0.6, 0.6)",
+        "[Billboard Type=Center]",
+        "entity_action \"SetCustomTag\" (\"dive.item\", \"pearl\")",
+        "if_entity \"HasCustomTag\" @Selection (\"dive.item\")",
+        "entity_action \"GetCustomTag\"",
+        "entity_action \"Remove\"",
+        "if_entity \"IsType\" @Selection (item({count:1,id:\"minecraft:carrot_on_a_stick\"}))",
+        "entity_action \"InteractionSize\" (2, 2)",
+    ] {
+        assert!(t.contains(needle), "missing {needle:?} in:\n{t}");
+    }
+    // A method exists only on the kinds it works with.
+    fails("fn h(e: df.events.Join) { let s = df.entities.spawn_item_display(e.player().location(), df.item(\"stone\")); s.set_size(1, 1); }",
+        "`ItemDisplay` has no member `set_size`");
+    fails("fn h(e: df.events.Join) { let s = df.entities.spawn_interaction(e.player().location(), 1, 1); s.set_scale(1, 1, 1); }",
+        "`Interaction` has no member `set_scale`");
+    fails("fn h(e: df.events.Join) { _ = e.entity(); }", "only the ClickEntity and LeftClickEntity events");
 }
