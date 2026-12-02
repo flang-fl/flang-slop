@@ -248,6 +248,7 @@ pub struct Line {
 pub enum LineKind {
     Event,
     Function,
+    Process,
 }
 
 // ---- serialization ----------------------------------------------------

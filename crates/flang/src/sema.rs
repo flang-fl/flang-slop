@@ -139,6 +139,8 @@ pub struct Handler {
 #[derive(Clone)]
 struct Spec {
     name: String,
+    /// Runs as a DiamondFire process (`df.spawn`, Question 087).
+    process: bool,
     func: Rc<FuncVal>,
     comp_args: Vec<Option<Val>>,
     param_tys: Vec<Ty>,
@@ -178,6 +180,8 @@ pub struct Compiler {
     /// Types of `let` bindings written without a type, for inlay hints.
     pub let_types: Vec<(Span, String)>,
     std_file: Option<crate::source::FileId>,
+    /// Set by `df.spawn` for the next `call`: start a process instead of calling.
+    spawning: bool,
 }
 
 /// Message of the error a poisoned name produces; never shown.
@@ -262,6 +266,7 @@ impl Compiler {
             recovered: Vec::new(),
             let_types: Vec::new(),
             std_file: None,
+            spawning: false,
         };
         c.unions.push(UnionInfo {
             name: "BuildContext".into(),
@@ -1974,6 +1979,8 @@ impl Compiler {
     }
 
     fn call(&mut self, f: &Rc<FuncVal>, self_arg: Option<(Val, Span)>, args: &[Expr], env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
+        // Taken before the arguments are evaluated, so calls inside them are ordinary.
+        let spawn = std::mem::take(&mut self.spawning);
         let decl = f.decl.clone();
         let offset = usize::from(self_arg.is_some());
         if args.len() + offset != decl.params.len() {
@@ -1984,6 +1991,16 @@ impl Compiler {
         }
         let comp_call = decl.comp_only || cx.comp;
         let inline = !comp_call && decl.inline;
+        if spawn && comp_call {
+            return err(span, format!("`{}` runs during compilation, so it cannot run as a process", f.name()));
+        }
+        if spawn && inline {
+            return err(span, format!("`{}` is an `inline fn`, which has no code line of its own to run as a process; remove `inline`", f.name()))
+                .map_err(|c| match c {
+                    Ctrl::Err(d) => Ctrl::Err(d.note("Question 087: `df.spawn` runs an ordinary function as a DiamondFire process")),
+                    c => c,
+                });
+        }
         let fenv = f.env.child();
         let mut vals = Vec::new();
         let mut self_arg = self_arg;
@@ -2054,7 +2071,39 @@ impl Compiler {
             let v = result?;
             return self.coerce(v, ret_ty, result_span(&decl.body));
         }
+        if spawn {
+            return self.spawn_df(f, vals, ret_ty, cx, span);
+        }
         self.call_df(f, vals, ret_ty, cx, span)
+    }
+
+    /// Emit a DiamondFire `Start Process` for a process specialization of `f`.
+    /// Arguments go in the block's chest, like `Call Function`; Hypercube
+    /// binds them to the process's parameters (`LineVariableContainer.addFromSet`).
+    fn spawn_df(&mut self, f: &Rc<FuncVal>, vals: Vec<(Val, Ty, bool)>, ret_ty: Ty, cx: &mut Cx, span: Span) -> R<Val> {
+        if ret_ty != Ty::Unit {
+            return err(span, format!("`{}` returns `{}`, which a process cannot hand back; spawn a function that returns unit", f.name(), self.ty_name(ret_ty)));
+        }
+        if contains_return(&f.decl.body) {
+            return err(span, format!("`{}` uses `return`, which processes do not support yet; end the process by letting its loop finish", f.name()));
+        }
+        let comp_args: Vec<Option<Val>> = vals.iter().map(|(v, _, comp)| comp.then(|| v.clone())).collect();
+        let param_tys: Vec<Ty> = vals.iter().map(|(_, t, _)| *t).collect();
+        let name = self.specialize_as(f, comp_args, param_tys, ret_ty, true, span)?;
+        let mut items = Vec::new();
+        for (v, ty, comp) in vals {
+            if !comp {
+                self.flatten(v, ty, &mut items, cx, span)?;
+            }
+        }
+        if items.len() > 27 {
+            return err(span, format!("spawning `{}` needs {} chest slots; DiamondFire allows 27", f.name(), items.len()));
+        }
+        // Defaults: With current targets, Don't copy local variables.
+        let mut start = Action::new("start_process", "dynamic").with_args(items).default_tags();
+        start.data = Some(name);
+        cx.action(start);
+        Ok(Val::Unit)
     }
 
     /// Note the call site on errors raised inside another file's function body.
@@ -2096,8 +2145,21 @@ impl Compiler {
     }
 
     fn specialize(&mut self, f: &Rc<FuncVal>, comp_args: Vec<Option<Val>>, param_tys: Vec<Ty>, ret_ty: Ty, span: Span) -> R<String> {
+        self.specialize_as(f, comp_args, param_tys, ret_ty, false, span)
+    }
+
+    fn specialize_as(
+        &mut self,
+        f: &Rc<FuncVal>,
+        comp_args: Vec<Option<Val>>,
+        param_tys: Vec<Ty>,
+        ret_ty: Ty,
+        process: bool,
+        span: Span,
+    ) -> R<String> {
         let key = format!(
-            "{:?}|{}",
+            "{}{:?}|{}",
+            if process { "process|" } else { "" },
             f.id(),
             comp_args.iter().map(|a| a.as_ref().map(|v| self.key(v)).unwrap_or_default()).collect::<Vec<_>>().join(",")
         );
@@ -2111,14 +2173,22 @@ impl Compiler {
             }
         }
         self.leaf_types_at(ret_ty, span)?;
-        let base = f.name();
+        // Methods are named after their struct (`Big.add`), so they read
+        // clearly in DF and do not take ordinary functions' names.
+        // Standard-library functions are prefixed `df.` for the same reason.
+        let std = Some(f.decl.span.file) == self.std_file;
+        let base = match f.env.0.ns {
+            Some(sid) if !self.structs[sid as usize].is_file => format!("{}.{}", self.structs[sid as usize].name, f.name()),
+            _ => f.name(),
+        };
+        let base = if std { format!("df.{base}") } else { base };
         let mut name = base.clone();
         let mut n = 1;
         while !self.spec_names.insert(name.clone()) {
             n += 1;
             name = format!("{base} {n}");
         }
-        self.specs.insert(key.clone(), Spec { name: name.clone(), func: f.clone(), comp_args, param_tys, ret_ty });
+        self.specs.insert(key.clone(), Spec { name: name.clone(), process, func: f.clone(), comp_args, param_tys, ret_ty });
         self.queue.push_back(key);
         Ok(name)
     }
@@ -2151,6 +2221,14 @@ impl Compiler {
                 arity(1)?;
                 let path = self.comp_str(&args[0], env, "an import path")?;
                 self.import(&path, span)
+            }
+            // A standard-library function implemented by the compiler.
+            "builtin" => {
+                arity(1)?;
+                match self.comp_str(&args[0], env, "a builtin name")?.as_str() {
+                    "spawn" => Ok(Val::Builtin("spawn", Box::new(Val::Unit))),
+                    other => err(span, format!("unknown builtin function `{other}`")),
+                }
             }
             "compile_error" => {
                 arity(1)?;
@@ -2190,7 +2268,8 @@ impl Compiler {
             "var" => {
                 arity(3)?;
                 let ty = self.eval_type(&args[0], env)?;
-                if ty.df_kind().is_none() || ty == Ty::Bool {
+                let is_struct = matches!(ty, Ty::Struct(_));
+                if !is_struct && (ty.df_kind().is_none() || ty == Ty::Bool) {
                     return err(args[0].span, format!("`{}` cannot be stored in a single DiamondFire variable", self.ty_name(ty)));
                 }
                 let var_name = match self.expr(&args[1], env, cx, Some(Ty::DfString))? {
@@ -2205,7 +2284,41 @@ impl Compiler {
                     "save" => DfScope::Save,
                     other => return err(args[2].span, format!("unknown variable scope `{other}`; use line, local, game, or save")),
                 };
+                if is_struct {
+                    // A struct is one variable per field: `<name>.<field>`, like
+                    // function parameters.
+                    let leaves = self.leaf_types_at(ty, args[0].span)?;
+                    let paths = self.leaf_paths(ty, &var_name);
+                    let vals: Vec<Val> = leaves
+                        .into_iter()
+                        .zip(paths)
+                        .map(|(leaf, path)| Val::rt(leaf, DfItem::Var { name: path, scope }, true))
+                        .collect();
+                    return Ok(self.rebuild(ty, &mut vals.into_iter()));
+                }
                 Ok(Val::rt(ty, DfItem::Var { name: var_name, scope }, true))
+            }
+            "df_raw" => {
+                // A DF number by its raw 64-bit value (thousandths): `@df_raw(1)` is
+                // 0.001. For bit patterns used with 64-bit `Bitwise`.
+                arity(1)?;
+                let n = match self.expr(&args[0], env, cx, None)? {
+                    Val::Int(n) => n,
+                    other => {
+                        let t = self.ty_of(&other);
+                        return err(args[0].span, format!("`@df_raw` takes a compile-time integer; found `{}`", self.ty_name(t)));
+                    }
+                };
+                let lo = BigInt::from(i64::MIN);
+                let hi = BigInt::from(i64::MAX);
+                if n < lo || n > hi {
+                    return err(args[0].span, "`@df_raw` takes a value that fits in 64 signed bits");
+                }
+                let neg = n < BigInt::from(0);
+                let mag = if neg { -n } else { n };
+                let k = BigInt::from(1000);
+                let text = format!("{}{}.{:0>3}", if neg { "-" } else { "" }, &mag / &k, (&mag % &k).to_string());
+                Ok(Val::rt(Ty::DfNum, DfItem::Num(text), false))
             }
             "num" => {
                 arity(1)?;
@@ -2318,6 +2431,25 @@ impl Compiler {
 
     fn builtin_method(&mut self, name: &'static str, recv: Val, args: &[Expr], env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
         match name {
+            "spawn" => {
+                let Some(first) = args.first() else {
+                    return err(span, "`spawn` takes a function followed by its arguments");
+                };
+                if cx.comp {
+                    return err(span, "`spawn` starts a process at runtime; it cannot run during compilation");
+                }
+                let f = match self.expr(first, env, cx, None)? {
+                    Val::Func(f) => f,
+                    other => {
+                        let t = self.ty_of(&other);
+                        return err(first.span, format!("`spawn` needs a function, found `{}`", self.ty_name(t)));
+                    }
+                };
+                self.spawning = true;
+                let result = self.call(&f, None, &args[1..], env, cx, span);
+                self.spawning = false;
+                result
+            }
             "DfList" => {
                 if args.len() != 1 {
                     return err(span, "`DfList` takes one element type");
@@ -2708,6 +2840,11 @@ impl Compiler {
         let fenv = spec.func.env.child();
         let mut cx = Cx::rt(RetKind::Function);
         let mut header = Vec::new();
+        // A variable passed to a process arrives as a reference to the
+        // caller's variable, so a process copies its parameters (`~in.<name>`)
+        // into its own variables before anything else runs. Processes start
+        // synchronously, so the copy sees the values at spawn time.
+        let mut copies = Vec::new();
         let ret_leaves = self.leaf_types_at(spec.ret_ty, decl.span).map_err(|c| stray_diag(c, decl.span))?;
         for (i, _) in ret_leaves.iter().enumerate() {
             let name = format!("~r{i}");
@@ -2726,7 +2863,11 @@ impl Compiler {
             let mut vals = Vec::new();
             for (leaf, path) in leaves.into_iter().zip(paths) {
                 cx.names.insert(path.clone());
-                header.push(DfItem::Param { name: path.clone(), ty: leaf.df_kind().unwrap(), optional: false });
+                let param = if spec.process { format!("~in.{path}") } else { path.clone() };
+                header.push(DfItem::Param { name: param.clone(), ty: leaf.df_kind().unwrap(), optional: false });
+                if spec.process {
+                    copies.push(set_var("=", vec![DfItem::line(path.clone()), DfItem::line(param)]));
+                }
                 vals.push(Val::rt(leaf, DfItem::line(path), false));
             }
             let v = self.rebuild(*ty, &mut vals.into_iter());
@@ -2734,6 +2875,9 @@ impl Compiler {
         }
         if header.len() > 27 {
             return Err(Diag::error(decl.span, format!("`{}` needs {} chest slots; DiamondFire allows 27", spec.name, header.len())));
+        }
+        for copy in copies {
+            cx.action(copy);
         }
         let v = self.block(&decl.body, &fenv, &mut cx, Some(spec.ret_ty)).map_err(|c| stray_diag(c, decl.span))?;
         if !matches!(v, Val::Never) && contains_return(&decl.body) {
@@ -2748,10 +2892,15 @@ impl Compiler {
             }
         }
         let ops = cx.pop();
+        let (kind, header) = if spec.process {
+            (LineKind::Process, Action { data: Some(spec.name.clone()), ..Action::new("process", "dynamic").with_args(header) })
+        } else {
+            (LineKind::Function, Action { data: Some(spec.name.clone()), ..Action::new("func", "").with_args(header) })
+        };
         self.lines.push(Line {
             name: spec.name.clone(),
-            kind: LineKind::Function,
-            header: Action { data: Some(spec.name.clone()), ..Action::new("func", "").with_args(header) },
+            kind,
+            header,
             ops,
             default_is_player: false,
             sources: vec![decl.span],

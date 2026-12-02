@@ -1,0 +1,33 @@
+comp df = @import("df");
+// Entry points for the Python interpreter: each takes and returns raw bits.
+fn h64_add(a: DfNum, b: DfNum) -> DfNum { df.f64_bits(a).add(df.f64_bits(b)).bits }
+fn h64_sub(a: DfNum, b: DfNum) -> DfNum { df.f64_bits(a).sub(df.f64_bits(b)).bits }
+fn h64_mul(a: DfNum, b: DfNum) -> DfNum { df.f64_bits(a).mul(df.f64_bits(b)).bits }
+fn h64_div(a: DfNum, b: DfNum) -> DfNum { df.f64_bits(a).div(df.f64_bits(b)).bits }
+fn h64_lt(a: DfNum, b: DfNum) -> bool { df.f64_bits(a).lt(df.f64_bits(b)) }
+fn h64_le(a: DfNum, b: DfNum) -> bool { df.f64_bits(a).le(df.f64_bits(b)) }
+fn h64_eq(a: DfNum, b: DfNum) -> bool { df.f64_bits(a).eq(df.f64_bits(b)) }
+fn h64_ge(a: DfNum, b: DfNum) -> bool { df.f64_bits(a).ge(df.f64_bits(b)) }
+fn h64_from(x: DfNum) -> DfNum { df.f64(x).bits }
+fn h64_to_num(a: DfNum) -> DfNum { df.f64_bits(a).to_num() }
+fn h64_display(a: DfNum) -> DfString { df.f64_bits(a).display() }
+fn h32_add(a: DfNum, b: DfNum) -> DfNum { df.f32_bits(a).add(df.f32_bits(b)).bits }
+fn h32_sub(a: DfNum, b: DfNum) -> DfNum { df.f32_bits(a).sub(df.f32_bits(b)).bits }
+fn h32_mul(a: DfNum, b: DfNum) -> DfNum { df.f32_bits(a).mul(df.f32_bits(b)).bits }
+fn h32_div(a: DfNum, b: DfNum) -> DfNum { df.f32_bits(a).div(df.f32_bits(b)).bits }
+fn h32_lt(a: DfNum, b: DfNum) -> bool { df.f32_bits(a).lt(df.f32_bits(b)) }
+fn h32_ge(a: DfNum, b: DfNum) -> bool { df.f32_bits(a).ge(df.f32_bits(b)) }
+fn h32_from(x: DfNum) -> DfNum { df.f32(x).bits }
+fn h32_to_f64(a: DfNum) -> DfNum { df.f32_bits(a).to_f64().bits }
+fn h64_pow(a: DfNum, n: DfNum) -> DfNum { df.f64_bits(a).pow(n).bits }
+fn h32_pow(a: DfNum, n: DfNum) -> DfNum { df.f32_bits(a).pow(n).bits }
+fn on_join(e: df.Join) {
+    let x = df.random(1, 2);
+    _ = h64_add(x, x); _ = h64_sub(x, x); _ = h64_mul(x, x); _ = h64_div(x, x);
+    if h64_lt(x, x) || h64_le(x, x) || h64_eq(x, x) || h64_ge(x, x) { df.broadcast("."); }
+    _ = h64_from(x); _ = h64_to_num(x); df.broadcast(h64_display(x));
+    _ = h32_add(x, x); _ = h32_sub(x, x); _ = h32_mul(x, x); _ = h32_div(x, x);
+    if h32_lt(x, x) || h32_ge(x, x) { df.broadcast("."); }
+    _ = h32_from(x); _ = h64_pow(x, x); _ = h32_pow(x, x); _ = h32_to_f64(x);
+}
+comp build = comp fn(ctx: BuildContext) { match ctx { .DiamondFire(plot) => plot.handle(on_join), .Native(_) => @compile_error("df"), } }

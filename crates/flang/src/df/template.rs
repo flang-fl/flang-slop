@@ -24,6 +24,7 @@ pub fn template_item(line: &Line) -> Json {
     let label = match line.kind {
         LineKind::Event => format!("event {}", line.name),
         LineKind::Function => format!("fn {}", line.name),
+        LineKind::Process => format!("process {}", line.name),
     };
     let code = line_json(line);
     let template_data = json!({
@@ -63,7 +64,7 @@ pub fn template_item(line: &Line) -> Json {
         "template_data": template_text,
         "sign0": sign0,
         "sign1": sign1,
-        "kind": match line.kind { LineKind::Event => "event", LineKind::Function => "function" },
+        "kind": match line.kind { LineKind::Event => "event", LineKind::Function => "function", LineKind::Process => "process" },
         "item_nbt": item_nbt,
         "give_command": give_command,
         "code": code,

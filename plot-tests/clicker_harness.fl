@@ -1,0 +1,20 @@
+// Entry points for checking clicker_num.fl in scripts/float_check/dfsim.py.
+comp df = @import("df");
+comp c = @import("clicker_num.fl");
+inline fn n(l: DfList(DfNum)) -> c.ClickerNum { c.ClickerNum { limbs = l } }
+fn hc_add(a: DfList(DfNum), b: DfList(DfNum)) -> DfList(DfNum) { n(a).add(n(b)).limbs }
+fn hc_sub(a: DfList(DfNum), b: DfList(DfNum)) -> DfList(DfNum) { n(a).sub(n(b)).limbs }
+fn hc_mul(a: DfList(DfNum), b: DfList(DfNum)) -> DfList(DfNum) { n(a).mul(n(b)).limbs }
+fn hc_div(a: DfList(DfNum), d: DfNum) -> DfList(DfNum) { n(a).div_num(d).limbs }
+fn hc_cmp(a: DfList(DfNum), b: DfList(DfNum)) -> DfNum { n(a).cmp(n(b)) }
+fn hc_pow(a: DfList(DfNum), k: DfNum) -> DfList(DfNum) { n(a).pow(k).limbs }
+fn hc_from(x: DfNum) -> DfList(DfNum) { c.clicker(x).limbs }
+fn hc_sci(m: DfNum, e: DfNum) -> DfList(DfNum) { c.clicker_sci(m, e).limbs }
+fn hc_display(a: DfList(DfNum)) -> DfString { n(a).display() }
+fn hc_to_num(a: DfList(DfNum)) -> DfNum { n(a).to_num() }
+fn on_join(e: df.Join) {
+    let l = c.clicker(df.random(1, 2)).limbs;
+    let x = df.random(1, 2);
+    df.broadcast("{hc_add(l, l)}{hc_sub(l, l)}{hc_mul(l, l)}{hc_div(l, x)}{hc_cmp(l, l)}{hc_pow(l, x)}{hc_from(x)}{hc_sci(x, x)}{hc_display(l)}{hc_to_num(l)}");
+}
+comp build = comp fn(ctx: BuildContext) { match ctx { .DiamondFire(plot) => plot.handle(on_join), .Native(_) => @compile_error("df"), } }

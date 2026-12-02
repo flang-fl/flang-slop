@@ -1,0 +1,234 @@
+// "+1 clicker nums": whole numbers of any size, stored as a DiamondFire list of
+// 3-digit pieces (base 1000), least significant piece first:
+//     1,234,567  ->  [567, 234, 1]
+// For the benchmark (bench.fl): exact, unbounded and never negative, but every
+// operation loops over the pieces, so its cost grows with the number's length
+// (one piece per 3 digits). Subtraction stops at 0; division takes a DfNum
+// divisor below 1e9.
+//
+// List positions here are DiamondFire's own (1-based), written as direct
+// `@dfir` blocks on named variables. (flang's planned `DfList(T)` API from
+// Question 085 does not exist yet, and a list passed to an inline function is
+// copied, so a helper could not change it in place.)
+
+comp df = @import("df");
+
+comp ClickerNum = struct {
+    limbs: DfList(DfNum),
+
+    fn add(self: Self, other: Self) -> Self {
+        let la: DfNum = @dfir set_var "ListLength" args(@out(DfNum), self.limbs);
+        let lb: DfNum = @dfir set_var "ListLength" args(@out(DfNum), other.limbs);
+        if lb > la {
+            other.add(self)
+        } else {
+            let mut r = self;
+            let mut carry: DfNum = 0;
+            for i in 1..lb + 1 {
+                let x: DfNum = @dfir set_var "GetListValue" args(@out(DfNum), r.limbs, i);
+                let y: DfNum = @dfir set_var "GetListValue" args(@out(DfNum), other.limbs, i);
+                let mut s: DfNum = @dfir set_var "+" args(@out(DfNum), x, y, carry);
+                if s >= 1000 {
+                    s -= 1000;
+                    carry = 1;
+                } else {
+                    carry = 0;
+                }
+                @dfir set_var "SetListValue" args(r.limbs, i, s);
+            }
+            // Carry into the longer number's remaining pieces.
+            let mut i = lb + 1;
+            while carry > 0 && i <= la {
+                let x: DfNum = @dfir set_var "GetListValue" args(@out(DfNum), r.limbs, i);
+                if x == 999 {
+                    @dfir set_var "SetListValue" args(r.limbs, i, 0);
+                } else {
+                    @dfir set_var "SetListValue" args(r.limbs, i, x + 1);
+                    carry = 0;
+                }
+                i += 1;
+            }
+            if carry > 0 { @dfir set_var "AppendValue" args(r.limbs, 1); }
+            r
+        }
+    }
+
+    // self - other, or 0 when other is larger.
+    fn sub(self: Self, other: Self) -> Self {
+        if self.cmp(other) <= 0 {
+            clicker(0)
+        } else {
+            let lb: DfNum = @dfir set_var "ListLength" args(@out(DfNum), other.limbs);
+            let la: DfNum = @dfir set_var "ListLength" args(@out(DfNum), self.limbs);
+            let mut r = self;
+            let mut borrow: DfNum = 0;
+            let mut i: DfNum = 1;
+            while i <= la && (i <= lb || borrow > 0) {
+                let x: DfNum = @dfir set_var "GetListValue" args(@out(DfNum), r.limbs, i);
+                let y: DfNum = @dfir set_var "GetListValue" args(@out(DfNum), other.limbs, i);
+                let mut s: DfNum = @dfir set_var "-" args(@out(DfNum), x, y, borrow);
+                if s < 0 {
+                    s += 1000;
+                    borrow = 1;
+                } else {
+                    borrow = 0;
+                }
+                @dfir set_var "SetListValue" args(r.limbs, i, s);
+                i += 1;
+            }
+            clicker_trim(r)
+        }
+    }
+
+    // Schoolbook multiplication: one inner step per pair of pieces.
+    fn mul(self: Self, other: Self) -> Self {
+        let la: DfNum = @dfir set_var "ListLength" args(@out(DfNum), self.limbs);
+        let lb: DfNum = @dfir set_var "ListLength" args(@out(DfNum), other.limbs);
+        let mut r = clicker_zeros(la + lb);
+        for i in 1..la + 1 {
+            let ai: DfNum = @dfir set_var "GetListValue" args(@out(DfNum), self.limbs, i);
+            if ai != 0 {
+                let mut carry: DfNum = 0;
+                let mut k = i;
+                for j in 1..lb + 1 {
+                    let rk: DfNum = @dfir set_var "GetListValue" args(@out(DfNum), r.limbs, k);
+                    let bj: DfNum = @dfir set_var "GetListValue" args(@out(DfNum), other.limbs, j);
+                    let t: DfNum = @dfir set_var "+" args(@out(DfNum), rk, ai * bj, carry);
+                    carry = df.floor(t * 0.001);
+                    @dfir set_var "SetListValue" args(r.limbs, k, t % 1000);
+                    k += 1;
+                }
+                @dfir set_var "SetListValue" args(r.limbs, k, carry);
+            }
+        }
+        clicker_trim(r)
+    }
+
+    // self / d, rounded down, for a whole DfNum 1 <= d < 1e9.
+    fn div_num(self: Self, d: DfNum) -> Self {
+        let n: DfNum = @dfir set_var "ListLength" args(@out(DfNum), self.limbs);
+        let mut r = self;
+        let mut rem: DfNum = 0;
+        for j in 0..n {
+            let i = n - j;
+            let x: DfNum = @dfir set_var "GetListValue" args(@out(DfNum), r.limbs, i);
+            let cur = rem * 1000 + x;
+            @dfir set_var "SetListValue" args(r.limbs, i, df.floor(cur / d));
+            rem = cur % d;
+        }
+        clicker_trim(r)
+    }
+
+    // -1, 0 or 1.
+    fn cmp(self: Self, other: Self) -> DfNum {
+        let la: DfNum = @dfir set_var "ListLength" args(@out(DfNum), self.limbs);
+        let lb: DfNum = @dfir set_var "ListLength" args(@out(DfNum), other.limbs);
+        let mut c: DfNum = 0;
+        if la < lb {
+            c = -1;
+        } else if la > lb {
+            c = 1;
+        } else {
+            // Same length: the highest piece that differs decides.
+            let mut i = la;
+            while c == 0 && i >= 1 {
+                let x: DfNum = @dfir set_var "GetListValue" args(@out(DfNum), self.limbs, i);
+                let y: DfNum = @dfir set_var "GetListValue" args(@out(DfNum), other.limbs, i);
+                if x < y {
+                    c = -1;
+                } else if x > y {
+                    c = 1;
+                }
+                i -= 1;
+            }
+        }
+        c
+    }
+    inline fn lt(self: Self, other: Self) -> bool { self.cmp(other) == -1 }
+    inline fn eq(self: Self, other: Self) -> bool { self.cmp(other) == 0 }
+
+    // To a whole-number power, by repeated squaring.
+    fn pow(self: Self, n: DfNum) -> Self {
+        let mut base = self;
+        let mut k = df.floor(n);
+        let mut result = clicker(1);
+        while k > 0 {
+            if k % 2 == 1 { result = result.mul(base); }
+            k = df.floor(k / 2);
+            if k > 0 { base = base.mul(base); }
+        }
+        result
+    }
+
+    // The value as a DfNum while it has at most 5 pieces (below 1e15).
+    fn to_num(self: Self) -> DfNum {
+        let n: DfNum = @dfir set_var "ListLength" args(@out(DfNum), self.limbs);
+        let mut v: DfNum = 0;
+        let mut i = df.min(n, 5);
+        while i >= 1 {
+            let x: DfNum = @dfir set_var "GetListValue" args(@out(DfNum), self.limbs, i);
+            // `v / 0.001` is v * 1000 without passing DF's multiply limit
+            // (a * b overflows past 9.2e12; a / b only needs a < 9.2e12).
+            v = v / 0.001 + x;
+            i -= 1;
+        }
+        v
+    }
+
+    // "123456789" below 1e12, then "1.234e57".
+    fn display(self: Self) -> DfString {
+        let n: DfNum = @dfir set_var "ListLength" args(@out(DfNum), self.limbs);
+        let mut text: DfString = "";
+        if n <= 4 {
+            text = "{self.to_num()}";
+        } else {
+            let top: DfNum = @dfir set_var "GetListValue" args(@out(DfNum), self.limbs, n);
+            let mid: DfNum = @dfir set_var "GetListValue" args(@out(DfNum), self.limbs, n - 1);
+            let low: DfNum = @dfir set_var "GetListValue" args(@out(DfNum), self.limbs, n - 2);
+            let digits: DfNum = if top >= 100 { 3 } else if top >= 10 { 2 } else { 1 };
+            let lead = top * 1000000 + mid * 1000 + low;
+            text = "{lead / df.pow(10, digits + 5)}e{n * 3 - 4 + digits}";
+        }
+        text
+    }
+};
+
+// A whole, non-negative DfNum as a ClickerNum (fractions are dropped).
+fn clicker(x: DfNum) -> ClickerNum {
+    let mut l: DfList(DfNum) = @dfir set_var "CreateList" args(@out(DfList(DfNum)));
+    let mut v = df.floor(df.abs(x));
+    @dfir set_var "AppendValue" args(l, v % 1000);
+    v = df.floor(v * 0.001);
+    while v > 0 {
+        @dfir set_var "AppendValue" args(l, v % 1000);
+        v = df.floor(v * 0.001);
+    }
+    ClickerNum { limbs = l }
+}
+
+// `mantissa * 10^exponent` for a whole mantissa below 1e9: clicker_sci(15, 29) is 1.5e30.
+fn clicker_sci(mantissa: DfNum, exponent: DfNum) -> ClickerNum {
+    clicker(mantissa).mul(clicker(10).pow(exponent))
+}
+
+// `n` zero pieces.
+fn clicker_zeros(n: DfNum) -> ClickerNum {
+    let mut l: DfList(DfNum) = @dfir set_var "CreateList" args(@out(DfList(DfNum)));
+    for i in 0..n {
+        @dfir set_var "AppendValue" args(l, 0);
+    }
+    ClickerNum { limbs = l }
+}
+
+// Drops leading zero pieces (keeping at least one).
+fn clicker_trim(x: ClickerNum) -> ClickerNum {
+    let mut r = x;
+    let mut n: DfNum = @dfir set_var "ListLength" args(@out(DfNum), r.limbs);
+    let mut top: DfNum = @dfir set_var "GetListValue" args(@out(DfNum), r.limbs, n);
+    while n > 1 && top == 0 {
+        @dfir set_var "RemoveListIndex" args(r.limbs, n);
+        n -= 1;
+        top = @dfir set_var "GetListValue" args(@out(DfNum), r.limbs, n);
+    }
+    r
+}

@@ -50,6 +50,7 @@ const BUILTINS: &[(&str, &str)] = &[
     ("dfir", "@dfir block \"Action\" [target \"T\"] [not] [args(..)] [tags(..)] — emit one DF code block"),
     ("var", "@var(scope, \"name\", T) — a DF variable place"),
     ("num", "@num(x) — convert to `DfNum`"),
+    ("df_raw", "@df_raw(n) — the `DfNum` whose raw 64-bit value is `n` (thousandths)"),
     ("styled", "@styled(text) — styled-text (MiniMessage) value"),
     ("loc", "@loc(x, y, z) — location value"),
     ("vec", "@vec(x, y, z) — vector value"),
@@ -708,6 +709,7 @@ impl Server {
             let kind = match line.kind {
                 LineKind::Event => "event",
                 LineKind::Function => "function",
+                LineKind::Process => "process",
             };
             let warn = if blocks > LONG_LINE { "⚠ " } else { "" };
             for src in line.sources.iter().filter(|s| s.file == file) {
@@ -735,7 +737,7 @@ impl Server {
         let path = canonical(&uri.parse().ok()?)?;
         let a = self.analyze_doc(&path);
         let line = a.compiler.lines.iter().find(|l| {
-            l.name == name && matches!((l.kind, kind), (LineKind::Event, "event") | (LineKind::Function, "function"))
+            l.name == name && matches!((l.kind, kind), (LineKind::Event, "event") | (LineKind::Function, "function") | (LineKind::Process, "process"))
         })?;
         let blocks = block_count(&line.ops) + 1;
         let body = format!(

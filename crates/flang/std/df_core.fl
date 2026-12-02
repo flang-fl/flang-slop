@@ -101,6 +101,62 @@ comp Player = struct {
         reset_selection();
     }
 
+    // Adds velocity along where the player is looking (pitch and yaw):
+    // `power / 10` blocks per tick, like `launch_up` (Hypercube
+    // LaunchPlayerForwardAction). A negative power launches backward.
+    inline fn launch_forward(self: Player, power: DfNum) {
+        self.select();
+        @dfir player_action "LaunchFwd" args(power) tags("Add to Current Velocity" = "True", "Launch Axis" = "Pitch and Yaw");
+        reset_selection();
+    }
+    // Like `launch_forward`, but horizontal only (yaw).
+    inline fn launch_forward_flat(self: Player, power: DfNum) {
+        self.select();
+        @dfir player_action "LaunchFwd" args(power) tags("Add to Current Velocity" = "True", "Launch Axis" = "Yaw Only");
+        reset_selection();
+    }
+    // Replaces the player's velocity (blocks per tick).
+    inline fn set_velocity(self: Player, velocity: DfVector) {
+        self.select();
+        @dfir player_action "SetVelocity" args(velocity) tags("Add to Current Velocity" = "False");
+        reset_selection();
+    }
+    // Still on the plot; a per-player process loops `while p.is_on_plot()`.
+    inline fn is_on_plot(self: Player) -> bool {
+        @dfir if_game "HasPlayer" args(self.uuid)
+    }
+    // In water or lava.
+    inline fn is_swimming(self: Player) -> bool {
+        self.select();
+        let value = @dfir if_player "IsSwimming" target "Selection";
+        reset_selection();
+        value
+    }
+    // The walking speed attribute (vanilla default 0.1).
+    inline fn set_walk_speed(self: Player, value: DfNum) {
+        self.select();
+        @dfir player_action "MovementAttribute" args(value) tags("Attribute" = "Walking speed", "Value Type" = "Direct");
+        reset_selection();
+    }
+    // The water movement efficiency attribute: 0 (vanilla) to 1 (moves as
+    // fast in water as on land, like Depth Strider III).
+    inline fn set_water_movement(self: Player, value: DfNum) {
+        self.select();
+        @dfir player_action "MovementAttribute" args(value) tags("Attribute" = "Water movement efficiency", "Value Type" = "Direct");
+        reset_selection();
+    }
+    // Shows or updates boss bar `slot` (1-9) as `current / max`.
+    inline fn boss_bar(self: Player, title: DfStyled, current: DfNum, max: DfNum, slot: DfNum) {
+        self.select();
+        @dfir player_action "SetBossBar" args(title, current, max, slot) tags(..default);
+        reset_selection();
+    }
+    inline fn remove_boss_bar(self: Player, slot: DfNum) {
+        self.select();
+        @dfir player_action "RemoveBossBar" args(slot);
+        reset_selection();
+    }
+
     inline fn health(self: Player) -> DfNum {
         self.select();
         let value = @dfir game_value "Current Health" target "Selection";
@@ -185,11 +241,51 @@ inline fn wait_seconds(seconds: DfNum) {
 }
 
 // A random whole number between `min` and `max`, inclusive.
+// Runs `f(args...)` as a DiamondFire process (Question 087): the caller
+// continues immediately, and the process keeps the caller's targets. Loop in
+// the process with `while` and `wait` for periodic work, such as a per-player
+// loop started on Join. `f` must be an ordinary (not `inline`) function
+// returning unit.
+comp spawn = @builtin("spawn");
+
 inline fn random(min: DfNum, max: DfNum) -> DfNum {
     @dfir set_var "RandomNumber" args(@out(DfNum), min, max) tags(..default)
 }
 
 inline fn timestamp() -> DfNum { @dfir game_value "Timestamp" }
+// Microseconds since the first player joined the plot; the 3 decimals are
+// nanoseconds (Hypercube RuntimeMicrosValue). For timing code.
+inline fn micros() -> DfNum { @dfir game_value "Microseconds Since Startup" }
+// Percentage of the plot's CPU budget in use right now; can exceed 100.
+inline fn cpu_usage() -> DfNum { @dfir game_value "CPU Usage" }
+
+// ---- math ---------------------------------------------------------------------
+//
+// DF numbers have exactly 3 decimal places and wrap around silently past about
+// 9.2e15; `a * b` already wraps once a * b passes about 9.2e12 (Question 083).
+
+inline fn abs(x: DfNum) -> DfNum { @dfir set_var "AbsoluteValue" args(@out(DfNum), x) }
+inline fn min(a: DfNum, b: DfNum) -> DfNum { @dfir set_var "MinNumber" args(@out(DfNum), a, b) }
+inline fn max(a: DfNum, b: DfNum) -> DfNum { @dfir set_var "MaxNumber" args(@out(DfNum), a, b) }
+inline fn clamp(x: DfNum, low: DfNum, high: DfNum) -> DfNum { @dfir set_var "ClampNumber" args(@out(DfNum), x, low, high) }
+// `x` to the power `exponent`.
+inline fn pow(x: DfNum, exponent: DfNum) -> DfNum { @dfir set_var "Exponent" args(@out(DfNum), x, exponent) }
+// Logarithm of `x` in `base`; 0 when undefined (x <= 0).
+inline fn log(x: DfNum, base: DfNum) -> DfNum { @dfir set_var "Logarithm" args(@out(DfNum), x, base) }
+// The `index`-th root of `x` (2 for the square root).
+// The exponent of `x` in scientific notation: the largest whole `e` with
+// 10^e <= x, for x > 0. `log` alone is not enough: DF truncates the double
+// result to 3 decimals, so `log(1000, 10)` is 2.999 (self-test, 2026-12-02).
+fn log10_floor(x: DfNum) -> DfNum {
+    let mut e = floor(log(x, 10));
+    if pow(10, e + 1) <= x { e += 1; }
+    if pow(10, e) > x { e -= 1; }
+    e
+}
+inline fn root(x: DfNum, index: DfNum) -> DfNum { @dfir set_var "Root" args(@out(DfNum), x, index) }
+inline fn floor(x: DfNum) -> DfNum { @dfir set_var "RoundNumber" args(@out(DfNum), x) tags("Round Mode" = "Floor") }
+inline fn ceil(x: DfNum) -> DfNum { @dfir set_var "RoundNumber" args(@out(DfNum), x) tags("Round Mode" = "Ceiling") }
+inline fn round(x: DfNum) -> DfNum { @dfir set_var "RoundNumber" args(@out(DfNum), x) tags("Round Mode" = "Nearest") }
 
 // Print to the plot's debug log (Question 063's debug channel, provisionally).
 // Text tests (case-sensitive).
@@ -204,6 +300,182 @@ inline fn contains(text: DfString, part: DfString) -> bool {
 }
 
 inline fn debug(message: DfStyled) { @dfir control "PrintDebug" args(message); }
+
+// ---- big numbers (Question 083) ---------------------------------------------
+//
+// A number of any size with 6 significant digits, for values beyond DfNum's
+// range (about 9.2e15, and products past about 9.2e12).
+//
+// value = m * 10^(e - 5), where the whole number |m| is in [100000, 999999],
+// so `e` is the scientific exponent: 1.23456e57 is `Big { m = 123456, e = 57 }`.
+// Zero has m = 0 and a very negative e. Every operation returns a
+// normalized value, so equal numbers have equal fields.
+//
+// Build one with `df.big(x)` or `df.big_sci(1.5, 30)` (1.5e30).
+comp Big = struct {
+    m: DfNum,
+    e: DfNum,
+
+    fn add(self: Self, other: Self) -> Self {
+        if self.e >= other.e { big_add_sorted(self, other) } else { big_add_sorted(other, self) }
+    }
+    fn sub(self: Self, other: Self) -> Self { self.add(other.neg()) }
+    // The product of two mantissas has 11 or 12 digits, so no digit search is needed.
+    fn mul(self: Self, other: Self) -> Self {
+        let p = self.m * other.m;
+        if p == 0 { big_parts(0, BIG_ZERO_E) } else { big_fit(p / 100000, self.e + other.e) }
+    }
+    // Division by zero stops the code line (DF's own behaviour).
+    fn div(self: Self, other: Self) -> Self {
+        // Scale the dividend so the quotient keeps 6 digits: m1 * 10^6 < 10^12.
+        let q = self.m * 1000000 / other.m;
+        if q == 0 { big_parts(0, BIG_ZERO_E) } else { big_fit(q, self.e - other.e - 1) }
+    }
+    inline fn neg(self: Self) -> Self { big_parts(0 - self.m, self.e) }
+    // (The method names `abs` and `pow` hide the DfNum functions inside this
+    // struct, so those bodies live in `big_abs` and `big_pow` below.)
+    inline fn abs(self: Self) -> Self { big_abs(self) }
+    // `self` to a whole-number power (fractions of `n` are dropped), by
+    // repeated squaring. Each squaring doubles the relative error, so the
+    // result is within about 0.1 % at n = 1000 and 0.25 % at n = 2500 (the
+    // same every time for the same inputs). Other operations keep 6 digits.
+    inline fn pow(self: Self, n: DfNum) -> Self { big_pow(self, n) }
+
+    fn is_zero(self: Self) -> bool { self.m == 0 }
+    fn is_negative(self: Self) -> bool { self.m < 0 }
+    fn eq(self: Self, other: Self) -> bool { self.m == other.m && self.e == other.e }
+    inline fn lt(self: Self, other: Self) -> bool { big_cmp(self, other) < 0 }
+    inline fn le(self: Self, other: Self) -> bool { big_cmp(self, other) <= 0 }
+    inline fn gt(self: Self, other: Self) -> bool { big_cmp(self, other) > 0 }
+    inline fn ge(self: Self, other: Self) -> bool { big_cmp(self, other) >= 0 }
+
+    // The value as a DfNum: exact to 3 decimals while it fits (|value| below
+    // about 9.2e15); smaller than 0.001 gives 0.
+    inline fn to_num(self: Self) -> DfNum { big_to_num(self) }
+
+    // "123456.7" below a million, "1.234e57" from there on (DF shows 3
+    // decimals of the mantissa).
+    fn display(self: Self) -> DfString {
+        let text: DfString = if self.m == 0 {
+            "0"
+        } else if self.e < 6 && self.e > -3 {
+            "{self.to_num()}"
+        } else {
+            "{self.m / 100000}e{self.e}"
+        };
+        text
+    }
+};
+
+// `e` of zero: far below any real exponent, so adding zero keeps the other side.
+comp BIG_ZERO_E: DfNum = -1000000000;
+
+inline fn big_parts(m: DfNum, e: DfNum) -> Big { Big { m = m, e = e } }
+
+// A DfNum as a Big.
+fn big(x: DfNum) -> Big { big_normalize(x, 5) }
+// `mantissa * 10^exponent`, for values a DfNum cannot hold: `big_sci(1.5, 30)`.
+fn big_sci(mantissa: DfNum, exponent: DfNum) -> Big { big_normalize(mantissa, exponent + 5) }
+
+// The Big equal to `m * 10^(e - 5)`, for any DfNum `m`.
+fn big_normalize(m: DfNum, e: DfNum) -> Big {
+    if m == 0 {
+        big_parts(0, BIG_ZERO_E)
+    } else {
+        let mut shift = log10_floor(abs(m)) - 5;
+        let mut n = m;
+        if shift > 0 { n = m / pow(10, shift); }
+        if shift < 0 { n = m * pow(10, 0 - shift); }
+        // Round to 6 digits. Rounding (not truncating) keeps the errors of
+        // repeated operations from all leaning the same way, which matters
+        // for `pow` (checked against a model of DF numbers: within about
+        // 0.07 % for 1.15^1000).
+        n = round(n);
+        if abs(n) >= 1000000 {
+            n = round(n / 10);
+            shift += 1;
+        }
+        big_parts(n, e + shift)
+    }
+}
+
+fn big_abs(x: Big) -> Big { big_parts(abs(x.m), x.e) }
+
+fn big_pow(x: Big, n: DfNum) -> Big {
+    let mut base = x;
+    let mut k = floor(abs(n));
+    let mut result = big(1);
+    while k > 0 {
+        if k % 2 == 1 { result = result.mul(base); }
+        base = base.mul(base);
+        k = floor(k / 2);
+    }
+    if n < 0 { big(1).div(result) } else { result }
+}
+
+fn big_to_num(x: Big) -> DfNum {
+    if x.m == 0 || x.e < -3 {
+        0
+    } else if x.e >= 5 {
+        x.m * pow(10, x.e - 5)
+    } else {
+        x.m / pow(10, 5 - x.e)
+    }
+}
+
+// Adds two Bigs, `hi` having the larger exponent.
+fn big_add_sorted(hi: Big, lo: Big) -> Big {
+    let gap = hi.e - lo.e;
+    // More than 6 digits apart, `lo` is below the precision of `hi`.
+    if gap > 6 {
+        hi
+    } else {
+        // The exact sum, in units of `lo`.
+        let unit = pow(10, gap);
+        let s = hi.m * unit + lo.m;
+        if abs(s) >= 100000 * unit {
+            // At least as many digits as `hi`: one more at most, no search needed.
+            big_fit(s / unit, hi.e)
+        } else {
+            // Cancellation (signs differ): digits were lost, so search.
+            big_normalize(s, lo.e)
+        }
+    }
+}
+
+// The Big `m * 10^(e - 5)` for 10^5 <= |m| < 10^7: rounds `m` to 6 digits.
+// Same result as `big_normalize`, without its digit search.
+inline fn big_fit(m: DfNum, e: DfNum) -> Big {
+    let mut n = m;
+    let mut x = e;
+    if abs(n) >= 1000000 {
+        n = n / 10;
+        x += 1;
+    }
+    n = round(n);
+    if abs(n) >= 1000000 {
+        n = round(n / 10);
+        x += 1;
+    }
+    big_parts(n, x)
+}
+
+// -1, 0 or 1. Mantissas are normalized, so for the same sign the exponent
+// decides first; zero's exponent is BIG_ZERO_E.
+fn big_cmp(a: Big, b: Big) -> DfNum {
+    let mut c: DfNum = 0;
+    if a.e == b.e {
+        if a.m < b.m { c = -1; } else if a.m > b.m { c = 1; }
+    } else if a.m > 0 && b.m > 0 {
+        c = if a.e < b.e { -1 } else { 1 };
+    } else if a.m < 0 && b.m < 0 {
+        c = if a.e < b.e { 1 } else { -1 };
+    } else {
+        // Different signs, or one is zero.
+        c = if a.m < b.m { -1 } else { 1 };
+    }
+    c
+}
 
 // ---- storage handles (Question 071) -----------------------------------------
 //

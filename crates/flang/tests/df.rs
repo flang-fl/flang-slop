@@ -346,3 +346,85 @@ fn unused_value_at_the_end_of_a_unit_function() {
     assert_eq!(&src[fix.span.lo as usize..fix.span.hi as usize], "e.player().health()");
     assert_eq!(fix.replacement, "_ = e.player().health();");
 }
+
+#[test]
+fn spawn_starts_a_process_with_copied_arguments() {
+    let src = format!(
+        "comp df = @import(\"df\");
+        fn tick(p: df.Player, n: DfNum) {{ while p.is_on_plot() {{ p.send(\"{{n}}\"); df.wait(20); }} }}
+        fn h(e: df.Join) {{ df.spawn(tick, e.player(), 3); }}
+        {BUILD}"
+    );
+    let c = compile_src(&src).unwrap();
+    let join = c.iter().find(|l| l.name == "Join").unwrap();
+    let text = flang::df::ir::pretty(join);
+    assert!(text.contains("start_process \"tick\" ($~1, 3)") || text.contains("start_process \"tick\" ("), "{text}");
+    let process = c.iter().find(|l| l.kind == flang::df::ir::LineKind::Process).expect("process line");
+    let body = flang::df::ir::pretty(process);
+    // Parameters arrive as references to the caller's variables, so the
+    // process copies them first.
+    assert!(body.contains("$~in.p.uuid") && body.contains("set_var \"=\" ($p.uuid, $~in.p.uuid)"), "{body}");
+    assert!(body.contains("set_var \"=\" ($n, $~in.n)") && body.contains("control \"Wait\""), "{body}");
+
+    let e = compile_src(&format!(
+        "comp df = @import(\"df\");
+        inline fn tick() {{}}
+        fn h(e: df.Join) {{ df.spawn(tick); }}
+        {BUILD}"
+    ))
+    .unwrap_err();
+    assert!(e.contains("`inline fn`"), "{e}");
+    let e = compile_src(&format!(
+        "comp df = @import(\"df\");
+        fn value() -> DfNum {{ df.random(1, 2) }}
+        fn h(e: df.Join) {{ df.spawn(value); }}
+        {BUILD}"
+    ))
+    .unwrap_err();
+    assert!(e.contains("cannot hand back"), "{e}");
+}
+
+#[test]
+fn big_numbers_compile_to_struct_method_functions() {
+    let lines = compile_src(&format!(
+        "comp df = @import(\"df\");
+        fn h(e: df.Join) {{
+            let price = df.big_sci(1.5, 30).mul(df.big(1.15).pow(df.random(1, 100)));
+            if price.gt(df.big(1000)) {{ e.player().send(\"{{price.display()}}\"); }}
+        }}
+        {BUILD}"
+    ))
+    .unwrap();
+    let names: Vec<_> = lines.iter().map(|l| l.name.as_str()).collect();
+    for want in ["df.Big.mul", "df.big_cmp", "df.Big.display", "df.big_pow", "df.big_normalize", "df.log10_floor"] {
+        assert!(names.contains(&want), "missing `{want}` in {names:?}");
+    }
+    // Methods and standard-library functions are qualified, so they cannot
+    // take a user function's name.
+    assert!(!names.contains(&"mul") && !names.contains(&"big_pow"), "{names:?}");
+}
+
+#[test]
+fn raw_numbers_and_software_floats() {
+    let lines = compile_src(&format!(
+        "comp df = @import(\"df\");
+        fn h(e: df.Join) {{
+            let x = df.random(1, 2);
+            let y = x + @df_raw(-1) + @df_raw(52);
+            let z = df.f64(y).mul(df.f64(x)).add(df.f64_bits(@df_raw(4607182418800017408)));
+            if z.lt(df.f64(x)) {{ e.player().send(\"{{z.display()}} {{df.f32(x).div(df.f32(y)).to_num()}}\"); }}
+        }}
+        {BUILD}"
+    ))
+    .unwrap();
+    let text: String = lines.iter().map(pretty).collect();
+    // Raw values are written as thousandths, exactly.
+    assert!(text.contains("-0.001") && text.contains("0.052") && text.contains("4607182418800017.408"), "{text}");
+    let names: Vec<_> = lines.iter().map(|l| l.name.as_str()).collect();
+    for want in ["df.f64_mul", "df.f64_add", "df.f64_cmp", "df.f64_display", "df.f32_div", "df.raw_clz"] {
+        assert!(names.contains(&want), "missing `{want}` in {names:?}");
+    }
+    // 64-bit Bitwise on raw values.
+    assert!(text.contains("Bit Precision") || text.contains("64-bit"), "{text}");
+    fails("fn h(e: df.Join) { e.player().send(\"{@df_raw(9223372036854775808)}\"); }", "fits in 64 signed bits");
+}

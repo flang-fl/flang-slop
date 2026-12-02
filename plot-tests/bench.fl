@@ -1,0 +1,374 @@
+// Benchmark: how many times slower than DfNum are df.Big, df.F64, df.F32 and
+// "+1 clicker nums" (lists of 3-digit pieces, clicker_num.fl)?
+//
+// Build and place:  cargo run -p flang -- build plot-tests/bench.fl --place
+// Then type in chat:
+//     @bench          200 operations per batch
+//     @bench small     50 per batch (if the plot lags)
+//     @bench large   1000 per batch (steadier numbers)
+//
+// Each operation runs in batches of N iterations, timed inside one tick with
+// `df.micros()` (Microseconds Since Startup; the decimals are nanoseconds).
+// Every batch is followed by a short wait, so no tick runs long. An empty loop
+// of the same length is timed too and subtracted, so the results are the cost
+// of the operation itself. One unmeasured warm-up round runs first.
+//
+// Output: per operation, DfNum's time in µs, each other type as a multiple of
+// it ("Big 117×" = 117 times DfNum's time), and their own times in µs (same
+// order: Big · F64 · F32 · +1 clicker).
+//
+// "+1 clicker nums" are whole numbers whose cost grows with their length, so
+// they are measured on a mid-game number, about 1.5e30 (11 pieces): adding 3,
+// multiplying and dividing by 1001 (they have no fractions), comparing 3e30
+// with 5e30, and 2^50 for the power.
+
+comp df = @import("df");
+comp clicker = @import("clicker_num.fl");
+
+comp running = df.Game(DfNum) { name = "bench.running" };
+
+comp BATCHES = 5;
+
+// A runtime number the compiler cannot fold.
+inline fn rt(comp n: i32) -> DfNum { df.random(df.num(n), df.num(n)) }
+// 1.001, computed at runtime.
+inline fn growth() -> DfNum { rt(1001) / 1000 }
+
+// ---- one timed batch per type and operation (µs for n iterations) ----------
+
+fn empty_loop(n: DfNum) -> DfNum {
+    let t0 = df.micros();
+    for i in 0..n {}
+    df.micros() - t0
+}
+
+// add
+fn num_add(n: DfNum) -> DfNum {
+    let x = rt(3);
+    let mut acc: DfNum = 0;
+    let t0 = df.micros();
+    for i in 0..n { acc += x; }
+    df.micros() - t0
+}
+fn big_add(n: DfNum) -> DfNum {
+    let x = df.big(rt(3));
+    let mut acc = df.big(0);
+    let t0 = df.micros();
+    for i in 0..n { acc = acc.add(x); }
+    df.micros() - t0
+}
+fn f64_add(n: DfNum) -> DfNum {
+    let x = df.f64(rt(3));
+    let mut acc = df.f64(0);
+    let t0 = df.micros();
+    for i in 0..n { acc = acc.add(x); }
+    df.micros() - t0
+}
+fn f32_add(n: DfNum) -> DfNum {
+    let x = df.f32(rt(3));
+    let mut acc = df.f32(0);
+    let t0 = df.micros();
+    for i in 0..n { acc = acc.add(x); }
+    df.micros() - t0
+}
+
+// multiply
+fn num_mul(n: DfNum) -> DfNum {
+    let y = growth();
+    let mut acc: DfNum = 1;
+    let t0 = df.micros();
+    for i in 0..n { acc = acc * y; }
+    df.micros() - t0
+}
+fn big_mul(n: DfNum) -> DfNum {
+    let y = df.big(growth());
+    let mut acc = df.big(1);
+    let t0 = df.micros();
+    for i in 0..n { acc = acc.mul(y); }
+    df.micros() - t0
+}
+fn f64_mul(n: DfNum) -> DfNum {
+    let y = df.f64(growth());
+    let mut acc = df.f64(1);
+    let t0 = df.micros();
+    for i in 0..n { acc = acc.mul(y); }
+    df.micros() - t0
+}
+fn f32_mul(n: DfNum) -> DfNum {
+    let y = df.f32(growth());
+    let mut acc = df.f32(1);
+    let t0 = df.micros();
+    for i in 0..n { acc = acc.mul(y); }
+    df.micros() - t0
+}
+
+// divide
+fn num_div(n: DfNum) -> DfNum {
+    let y = growth();
+    let mut acc: DfNum = 1000000;
+    let t0 = df.micros();
+    for i in 0..n { acc = acc / y; }
+    df.micros() - t0
+}
+fn big_div(n: DfNum) -> DfNum {
+    let y = df.big(growth());
+    let mut acc = df.big(1000000);
+    let t0 = df.micros();
+    for i in 0..n { acc = acc.div(y); }
+    df.micros() - t0
+}
+fn f64_div(n: DfNum) -> DfNum {
+    let y = df.f64(growth());
+    let mut acc = df.f64(1000000);
+    let t0 = df.micros();
+    for i in 0..n { acc = acc.div(y); }
+    df.micros() - t0
+}
+fn f32_div(n: DfNum) -> DfNum {
+    let y = df.f32(growth());
+    let mut acc = df.f32(1000000);
+    let t0 = df.micros();
+    for i in 0..n { acc = acc.div(y); }
+    df.micros() - t0
+}
+
+// compare
+fn num_cmp(n: DfNum) -> DfNum {
+    let a = rt(3);
+    let b = rt(5);
+    let mut hits: DfNum = 0;
+    let t0 = df.micros();
+    for i in 0..n { if a < b { hits += 1; } }
+    df.micros() - t0
+}
+fn big_cmp(n: DfNum) -> DfNum {
+    let a = df.big(rt(3));
+    let b = df.big(rt(5));
+    let mut hits: DfNum = 0;
+    let t0 = df.micros();
+    for i in 0..n { if a.lt(b) { hits += 1; } }
+    df.micros() - t0
+}
+fn f64_cmp(n: DfNum) -> DfNum {
+    let a = df.f64(rt(3));
+    let b = df.f64(rt(5));
+    let mut hits: DfNum = 0;
+    let t0 = df.micros();
+    for i in 0..n { if a.lt(b) { hits += 1; } }
+    df.micros() - t0
+}
+fn f32_cmp(n: DfNum) -> DfNum {
+    let a = df.f32(rt(3));
+    let b = df.f32(rt(5));
+    let mut hits: DfNum = 0;
+    let t0 = df.micros();
+    for i in 0..n { if a.lt(b) { hits += 1; } }
+    df.micros() - t0
+}
+
+// pow(x, 50)
+fn num_pow(n: DfNum) -> DfNum {
+    let y = growth();
+    let k = rt(50);
+    let mut r: DfNum = 0;
+    let t0 = df.micros();
+    for i in 0..n { r = df.pow(y, k); }
+    df.micros() - t0
+}
+fn big_pow(n: DfNum) -> DfNum {
+    let y = df.big(growth());
+    let k = rt(50);
+    let mut r = df.big(0);
+    let t0 = df.micros();
+    for i in 0..n { r = y.pow(k); }
+    df.micros() - t0
+}
+fn f64_pow(n: DfNum) -> DfNum {
+    let y = df.f64(growth());
+    let k = rt(50);
+    let mut r = df.f64(0);
+    let t0 = df.micros();
+    for i in 0..n { r = y.pow(k); }
+    df.micros() - t0
+}
+fn f32_pow(n: DfNum) -> DfNum {
+    let y = df.f32(growth());
+    let k = rt(50);
+    let mut r = df.f32(0);
+    let t0 = df.micros();
+    for i in 0..n { r = y.pow(k); }
+    df.micros() - t0
+}
+
+// +1 clicker nums (see the note at the top)
+inline fn clk_big() -> clicker.ClickerNum { clicker.clicker_sci(rt(15), rt(29)) }
+fn clk_add(n: DfNum) -> DfNum {
+    let x = clicker.clicker(rt(3));
+    let mut acc = clk_big();
+    let t0 = df.micros();
+    for i in 0..n { acc = acc.add(x); }
+    df.micros() - t0
+}
+fn clk_mul(n: DfNum) -> DfNum {
+    let a = clk_big();
+    let y = clicker.clicker(rt(1001));
+    let mut r = clicker.clicker(0);
+    let t0 = df.micros();
+    for i in 0..n { r = a.mul(y); }
+    df.micros() - t0
+}
+fn clk_div(n: DfNum) -> DfNum {
+    let a = clk_big();
+    let y = rt(1001);
+    let mut r = clicker.clicker(0);
+    let t0 = df.micros();
+    for i in 0..n { r = a.div_num(y); }
+    df.micros() - t0
+}
+fn clk_cmp(n: DfNum) -> DfNum {
+    let a = clicker.clicker_sci(rt(3), rt(30));
+    let b = clicker.clicker_sci(rt(5), rt(30));
+    let mut hits: DfNum = 0;
+    let t0 = df.micros();
+    for i in 0..n { if a.lt(b) { hits += 1; } }
+    df.micros() - t0
+}
+fn clk_pow(n: DfNum) -> DfNum {
+    let y = clicker.clicker(rt(2));
+    let k = rt(50);
+    let mut r = clicker.clicker(0);
+    let t0 = df.micros();
+    for i in 0..n { r = y.pow(k); }
+    df.micros() - t0
+}
+
+// ---- results ---------------------------------------------------------------
+
+// Totals in µs over all batches, per type, for one operation.
+comp Times = struct { num: DfNum, big: DfNum, f64: DfNum, f32: DfNum, clk: DfNum };
+
+// A type's time per operation as a multiple of DfNum's ("117").
+// (Plain text: DF parses color tags only in the message itself, not in
+// values inserted into it.)
+fn ratio(total: DfNum, base: DfNum, num_net: DfNum) -> DfNum {
+    let r = df.max(total - base, 0.001) / num_net;
+    if r >= 10 { df.round(r) } else { df.round(r * 10) / 10 }
+}
+
+// µs per operation, to 2 decimals.
+fn micros_per(total: DfNum, base: DfNum, count: DfNum) -> DfNum {
+    df.round(df.max(total - base, 0.001) * 100 / count) / 100
+}
+
+fn report(p: df.Player, name: DfString, t: Times, base: DfNum, count: DfNum) {
+    // Net of loop overhead; at least 1 ns so the ratio is defined.
+    let num_net = df.max(t.num - base, 0.001);
+    p.send("<white>{name}</white> <gray>— DfNum {micros_per(t.num, base, count)} µs");
+    p.send(" <gray>Big</gray> <yellow>{ratio(t.big, base, num_net)}×</yellow> <gray>F64</gray> <yellow>{ratio(t.f64, base, num_net)}×</yellow> <gray>F32</gray> <yellow>{ratio(t.f32, base, num_net)}×</yellow> <gray>+1 clicker</gray> <yellow>{ratio(t.clk, base, num_net)}×</yellow>");
+    p.send(" <dark_gray>µs: {micros_per(t.big, base, count)} · {micros_per(t.f64, base, count)} · {micros_per(t.f32, base, count)} · {micros_per(t.clk, base, count)}");
+}
+
+fn run(p: df.Player, n: DfNum) {
+    running.set(1);
+    p.send("<yellow>— benchmark: {n} operations per batch, {BATCHES} batches —");
+    // Warm-up round, not counted.
+    _ = empty_loop(n);
+    _ = num_add(n);
+    _ = big_add(n);
+    _ = f64_add(n);
+    _ = f32_add(n);
+    _ = clk_add(n);
+    _ = clk_mul(n);
+    df.wait(2);
+
+    let mut base: DfNum = 0;
+    let mut add = Times { num = 0, big = 0, f64 = 0, f32 = 0, clk = 0 };
+    let mut mul = Times { num = 0, big = 0, f64 = 0, f32 = 0, clk = 0 };
+    let mut div = Times { num = 0, big = 0, f64 = 0, f32 = 0, clk = 0 };
+    let mut cmp = Times { num = 0, big = 0, f64 = 0, f32 = 0, clk = 0 };
+    let mut pow = Times { num = 0, big = 0, f64 = 0, f32 = 0, clk = 0 };
+    for b in 0..df.num(BATCHES) {
+        p.action_bar("<gray>batch {b + 1}/{BATCHES}");
+        base += empty_loop(n);
+        add.num += num_add(n);
+        mul.num += num_mul(n);
+        div.num += num_div(n);
+        cmp.num += num_cmp(n);
+        pow.num += num_pow(n);
+        df.wait(1);
+        add.big += big_add(n);
+        mul.big += big_mul(n);
+        df.wait(1);
+        div.big += big_div(n);
+        cmp.big += big_cmp(n);
+        df.wait(1);
+        pow.big += big_pow(n);
+        df.wait(1);
+        add.f64 += f64_add(n);
+        mul.f64 += f64_mul(n);
+        df.wait(1);
+        div.f64 += f64_div(n);
+        df.wait(1);
+        cmp.f64 += f64_cmp(n);
+        pow.f64 += f64_pow(n);
+        df.wait(1);
+        add.f32 += f32_add(n);
+        mul.f32 += f32_mul(n);
+        df.wait(1);
+        div.f32 += f32_div(n);
+        cmp.f32 += f32_cmp(n);
+        df.wait(1);
+        pow.f32 += f32_pow(n);
+        df.wait(1);
+        add.clk += clk_add(n);
+        cmp.clk += clk_cmp(n);
+        div.clk += clk_div(n);
+        df.wait(1);
+        mul.clk += clk_mul(n);
+        df.wait(1);
+        pow.clk += clk_pow(n);
+        df.wait(1);
+    }
+    let count = n * df.num(BATCHES);
+    p.send("<gray>Per operation, empty loop ({base / count} µs per iteration) subtracted. DfNum = 1×.");
+    report(p, "add", add, base, count);
+    report(p, "multiply", mul, base, count);
+    report(p, "divide", div, base, count);
+    report(p, "compare (<)", cmp, base, count);
+    report(p, "pow(x, 50)", pow, base, count);
+    p.send("<gray>+1 clicker nums: on ~1.5e30 (11 pieces); × and ÷ by 1001; power is 2^50.");
+    p.send("<gray>CPU usage now: {df.cpu_usage()}%");
+    running.set(0);
+}
+
+fn on_join(e: df.Join) {
+    e.player().send("<yellow>flang benchmark: type <white>@bench</white>, <white>@bench small</white> or <white>@bench large</white>.");
+}
+
+fn on_chat(e: df.Chat) {
+    let msg = e.message();
+    if !df.starts_with(msg, "@bench") { return; }
+    e.cancel();
+    let p = e.player();
+    if running.get() == 1 {
+        p.send("<gray>A benchmark is already running.");
+        return;
+    }
+    if msg == "@bench small" {
+        run(p, 50);
+    } else if msg == "@bench large" {
+        run(p, 1000);
+    } else {
+        run(p, 200);
+    }
+}
+
+comp build = comp fn(ctx: BuildContext) {
+    match ctx {
+        .DiamondFire(plot) => {
+            plot.handle(on_join);
+            plot.handle(on_chat);
+        }
+        .Native(_) => @compile_error("the benchmark runs on DiamondFire"),
+    }
+}
