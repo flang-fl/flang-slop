@@ -882,3 +882,46 @@ fn bucket_variables() {
     fails("comp prof = df.PlayerBucket(DfNum) { namespace = \"x\", slot = .None };
         fn h(e: df.events.Join) { _ = prof.switch(e.player(), 1); }", "switch needs a `slot`");
 }
+
+#[test]
+fn enums_store_their_values() {
+    let t = text(&ok("comp UpgradeId = enum DfString { Helmet = \"helmet\"; Fins = \"fins\"; Tank = \"tank\"; };
+        comp Last = df.PerPlayer(UpgradeId) { name = \"last\", saved = true };
+        fn h(e: df.events.Chat) {
+            let p = e.player();
+            match UpgradeId.from(e.message()) {
+                .Some(id) => {
+                    Last.set(p, id);
+                    let price: DfNum = match id { .Helmet => 100, .Fins => 250, .Tank => 1000 };
+                    p.send(\"{id} {price}\");
+                    if id == UpgradeId.Tank { p.send(\"tank\"); }
+                }
+                .None => {}
+            }
+            let fixed: UpgradeId = .Fins;
+            p.send(\"{fixed.value()}\");
+        }"));
+    for needle in [
+        "if_var \"=\" ($~2, \"helmet\")",
+        "set_var \"=\" (saved:%var(~1)/last, $~4)",
+        "if_var \"=\" ($~4, \"fins\")",
+        "if_var \"=\" ($~4, \"tank\")",
+        "(styled\"fins\")",
+    ] {
+        assert!(t.contains(needle), "missing {needle:?} in:\n{t}");
+    }
+    fails("comp E = enum DfString { A = \"x\"; B = \"x\"; }; fn h(e: df.events.Join) { let v: E = .A; }", "must differ");
+    fails("comp E = enum DfString { A = \"a\"; B = \"b\"; }; fn h(e: df.events.Join) { let v: E = .A; match v { .A => {} } }", "missing .B");
+    fails("comp E = enum DfString { A = \"a\"; }; fn h(e: df.events.Join) { let v: E = .C; }", "has no option `C`");
+    // An ordinary function taking an enum, and `from` with no other use of
+    // `Option` in the program.
+    let t = text(&ok("comp E = enum DfString { A = \"a\"; B = \"b\"; };
+        fn level(v: E) -> DfNum { match v { .A => 5, .B => 3 } }
+        fn h(e: df.events.Chat) {
+            match E.from(e.message()) { .Some(v) => { e.player().send(\"{level(v)}\"); } .None => {} }
+        }"));
+    assert!(t.contains("param v: txt") && t.contains("if_var \"=\" ($v, \"a\")"), "{t}");
+    // Matching plain text against options points at the enum.
+    fails("comp E = enum DfString { A = \"a\"; }; fn level(v: DfString) -> DfNum { match v { .A => 5 } }
+        fn h(e: df.events.Chat) { e.player().send(\"{level(e.message())}\"); }", "give it the enum type `E`");
+}

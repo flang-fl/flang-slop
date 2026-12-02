@@ -583,6 +583,24 @@ impl Parser {
                 self.expect(Tok::RBrace, "`}`")?;
                 ExprKind::UnionType(Rc::new(UnionDecl { variants, span: start.to(self.prev_span()) }))
             }
+            // `enum T { Name = value; ... }`: options separated by `;` or `,`.
+            Tok::Enum => {
+                self.bump();
+                let base = self.expr_no_struct()?;
+                self.expect(Tok::LBrace, "`{`")?;
+                let mut options = Vec::new();
+                while !self.is(&Tok::RBrace) {
+                    let name = self.ident()?;
+                    self.expect(Tok::Eq, "`=` and the option's value")?;
+                    let value = self.expr()?;
+                    options.push((name, value));
+                    if !self.eat(&Tok::Semi) && !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Tok::RBrace, "`}`")?;
+                ExprKind::EnumType(Rc::new(EnumDecl { base, options, span: start.to(self.prev_span()) }))
+            }
             Tok::Dot => {
                 self.bump();
                 let name = self.ident()?;
@@ -892,7 +910,7 @@ fn is_block_like(expr: &Expr) -> bool {
 }
 
 fn ends_with_block(expr: &Expr) -> bool {
-    matches!(expr.kind, ExprKind::Fn(_) | ExprKind::StructType(_) | ExprKind::UnionType(_) | ExprKind::TraitType(_)) || is_block_like(expr)
+    matches!(expr.kind, ExprKind::Fn(_) | ExprKind::StructType(_) | ExprKind::UnionType(_) | ExprKind::EnumType(_) | ExprKind::TraitType(_)) || is_block_like(expr)
 }
 
 fn clone_fn(decl: &FnDecl) -> FnDecl {

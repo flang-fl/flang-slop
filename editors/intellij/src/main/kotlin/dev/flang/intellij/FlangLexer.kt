@@ -37,7 +37,7 @@ object FlangTokens {
 
     val KEYWORDS = setOf(
         "fn", "comp", "inline", "let", "mut", "if", "else", "while", "for", "in", "break", "continue",
-        "return", "match", "struct", "union", "trait", "impl", "true", "false", "Self", "_",
+        "return", "match", "struct", "union", "enum", "trait", "impl", "true", "false", "Self", "_",
     )
 }
 

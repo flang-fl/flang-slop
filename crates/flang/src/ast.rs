@@ -95,6 +95,14 @@ pub struct StructDecl {
     pub span: Span,
 }
 
+/// `enum T { Name = value; ... }` (Questions 045, 108).
+#[derive(Debug)]
+pub struct EnumDecl {
+    pub base: Expr,
+    pub options: Vec<(Ident, Expr)>,
+    pub span: Span,
+}
+
 #[derive(Debug)]
 pub struct UnionDecl {
     pub variants: Vec<(Ident, Option<Expr>)>,
@@ -241,6 +249,7 @@ pub enum ExprKind {
     Fn(Rc<FnDecl>),
     StructType(Rc<StructDecl>),
     UnionType(Rc<UnionDecl>),
+    EnumType(Rc<EnumDecl>),
     TraitType(Rc<TraitDecl>),
     Builtin(Ident, Vec<Expr>),
     Dfir(Box<DfirExpr>),

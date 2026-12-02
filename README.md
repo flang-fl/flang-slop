@@ -94,6 +94,32 @@ fn h(e: df.events.Join) {
 - **Stored values (Question 100):** a per-player handle's value is a place. `profiles[p].gear.push(x)`, `coins[p] += 5` and `add_gear(mut profiles[p].gear, x)` change the stored variable directly, without copying it out and back. `handle.get(p)` is still a copy. Functions can return places too: `inline fn f(...) -> mut T` ending with a `mut` parameter, a storage variable or another such call.
 - **Where the methods live:** they are flang code in the standard library (`std/df_core.fl`), found through `@lang("DfList", ...)` and `@lang("DfDict", ...)`.
 
+### Enums
+
+An `enum` is a closed set of named values ([Questions 045](design/045_Enums_and_tagged_unions.md), [108](design/108_DiamondFire_enum_runtime_representation.md)). On DiamondFire a runtime enum value is stored as its value: an `UpgradeId` variable holds `"tank"`, not a position. Reordering or adding options never changes saved data, and `match` must cover every option.
+
+```flang
+comp UpgradeId = enum DfString {
+    Helmet = "helmet";
+    Fins = "fins";
+    Tank = "tank";
+};
+comp LastBought = df.PerPlayer(UpgradeId) { name = "last_bought", saved = true };
+
+let id: UpgradeId = .Tank;
+LastBought.set(p, id);                       // stores "tank"
+let price: DfNum = match id { .Helmet => 100, .Fins => 250, .Tank => 1000 };
+p.send("{id}");                              // tank
+match UpgradeId.from(command_text) {         // Option(UpgradeId)
+    .Some(id) => buy(p, id),
+    .None => p.send("<red>No such upgrade"),
+}
+```
+
+- **Value types:** an enum's values are `DfString` or `DfNum` constants, and they must all differ.
+- **`id.value()`** gives the value as a `DfString` or `DfNum`. `==` compares two enum values.
+- **`T.from(value)`** checks raw text, from a command or an old save, against the options. A saved value whose option was removed matches nothing, so migrate it through `from`.
+
 ### Data tables
 
 Game data such as the upgrade list is written once in source as a compile-time `List(T)` (questions 086, 101–103):

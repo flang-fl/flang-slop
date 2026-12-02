@@ -37,7 +37,7 @@ use text::{offset_to_position, path_to_uri, position_to_offset, uri_to_path};
 
 const KEYWORDS: &[&str] = &[
     "fn", "comp", "inline", "let", "mut", "if", "else", "while", "for", "in", "break", "continue", "return", "match",
-    "struct", "union", "trait", "impl", "true", "false", "Self",
+    "struct", "union", "enum", "trait", "impl", "true", "false", "Self",
 ];
 
 const BUILTINS: &[(&str, &str)] = &[

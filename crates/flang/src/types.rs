@@ -122,6 +122,9 @@ pub struct UnionInfo {
     /// The file that declares the type (the orphan rule, Question 095).
     pub file: Option<crate::source::FileId>,
     pub variants: Vec<(String, Option<Ty>)>,
+    /// An `enum` (Question 108): the value type and each option's value,
+    /// which is what a runtime value stores instead of a position.
+    pub codes: Option<(Ty, Vec<DfItem>)>,
 }
 
 #[derive(Clone)]

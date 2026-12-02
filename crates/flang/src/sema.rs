@@ -161,6 +161,8 @@ pub struct Compiler {
     pending_impls: VecDeque<PendingImpl>,
     /// The std's `Option` type function, marked `@lang("Option", ...)`.
     lang_option: Option<(usize, usize)>,
+    /// The same function, to make `Option(T)` for `T.from` (Question 108).
+    lang_option_fn: Option<Rc<FuncVal>>,
     /// The std's type functions that make the method namespaces of
     /// `DfList(T)` and `DfDict(K, V)` (Question 085).
     lang_list: Option<Rc<FuncVal>>,
@@ -272,6 +274,7 @@ impl Compiler {
             impls: Vec::new(),
             pending_impls: VecDeque::new(),
             lang_option: None,
+            lang_option_fn: None,
             lang_list: None,
             lang_dict: None,
             lists: Vec::new(),
@@ -305,6 +308,7 @@ impl Compiler {
             option: false,
             file: None,
             variants: vec![("DiamondFire".into(), Some(Ty::DfTarget)), ("Native".into(), Some(Ty::NativeTarget))],
+            codes: None,
         });
         c.build_context = Ty::Union(0);
         let types = [
@@ -710,6 +714,11 @@ impl Compiler {
             Ty::Unit => Ok(()),
             // A tag (or, when flat, the code of the active alternative), then
             // each alternative's payload leaves (Question 049).
+            // An enum stores its option's value (Question 108).
+            Ty::Union(uid) if let Some((base, _)) = &self.unions[uid as usize].codes => {
+                out.push(*base);
+                Ok(())
+            }
             Ty::Union(uid) => {
                 out.push(Ty::DfNum);
                 if self.flat_width(ty).is_none() {
@@ -772,6 +781,11 @@ impl Compiler {
     /// How many codes a flat union uses, or `None` if it is not flat.
     fn flat_width(&self, ty: Ty) -> Option<u32> {
         let Ty::Union(uid) = ty else { return None };
+        // An enum is one leaf holding its option's value, not a number code,
+        // so it never folds into an enclosing union's codes (Question 108).
+        if self.unions[uid as usize].codes.is_some() {
+            return None;
+        }
         let mut n = 0;
         for (_, p) in &self.unions[uid as usize].variants {
             n += match p {
@@ -793,6 +807,7 @@ impl Compiler {
     fn flat_code(&mut self, v: Val, cx: &mut Cx, span: Span) -> R<DfItem> {
         match v {
             Val::RtUnion(_, leaves) => Ok(self.item_of(leaves[0].clone(), cx, span)?.0),
+            Val::Union(Ty::Union(uid), idx, None) if let Some((_, codes)) = &self.unions[uid as usize].codes => Ok(codes[idx].clone()),
             Val::Union(Ty::Union(uid), idx, payload) => {
                 let (start, _) = self.flat_range(uid, idx);
                 let Some(p) = payload else { return Ok(DfItem::Num(start.to_string())) };
@@ -847,6 +862,7 @@ impl Compiler {
                 .flat_map(|(n, f)| self.leaf_paths(f, &format!("{base}.{n}")))
                 .collect(),
             Ty::Unit => Vec::new(),
+            Ty::Union(uid) if self.unions[uid as usize].codes.is_some() => vec![base.to_owned()],
             Ty::Union(uid) if self.flat_width(ty).is_none() => {
                 let mut out = vec![format!("{base}.tag")];
                 for (n, p) in self.unions[uid as usize].variants.clone() {
@@ -877,7 +893,7 @@ impl Compiler {
                 }
                 Ok(())
             }
-            (v @ Val::Union(..), Ty::Union(_)) if self.flat_width(ty).is_some() => {
+            (v @ Val::Union(..), Ty::Union(uid)) if self.flat_width(ty).is_some() || self.unions[uid as usize].codes.is_some() => {
                 out.push(self.flat_code(v, cx, span)?);
                 Ok(())
             }
@@ -1038,7 +1054,7 @@ impl Compiler {
                 let is_method = decl.params.first().is_some_and(|p| p.name.name == "self");
                 (if is_method { CompletionKind::Method } else { CompletionKind::Function }, header)
             }
-            ExprKind::StructType(_) | ExprKind::UnionType(_) => (CompletionKind::Type, format!("comp {name}")),
+            ExprKind::StructType(_) | ExprKind::UnionType(_) | ExprKind::EnumType(_) => (CompletionKind::Type, format!("comp {name}")),
             ExprKind::Builtin(b, _) if b.name == "import" => (CompletionKind::Module, format!("comp {name}")),
             _ if name.starts_with(|c: char| c.is_ascii_uppercase()) => (CompletionKind::Type, format!("comp {name}")),
             _ => (CompletionKind::Value, format!("comp {name}")),
@@ -1167,10 +1183,11 @@ impl Compiler {
             ExprKind::StructLit(path, fields) => self.struct_lit(path, fields, env, cx, span),
             ExprKind::Variant(name, payload) => {
                 let Some(Ty::Union(uid)) = want else {
-                    return err(span, format!("cannot infer which union `.{}` belongs to; write `Type.{}`", name.name, name.name));
+                    return err(span, format!("cannot infer which union or enum `.{}` belongs to; write `Type.{}`", name.name, name.name));
                 };
                 let Some(idx) = self.unions[uid as usize].variants.iter().position(|v| v.0 == name.name) else {
-                    return err(name.span, format!("`{}` has no alternative `{}`", self.unions[uid as usize].name, name.name));
+                    let what = if self.unions[uid as usize].codes.is_some() { "option" } else { "alternative" };
+                    return err(name.span, format!("`{}` has no {what} `{}`", self.unions[uid as usize].name, name.name));
                 };
                 self.construct_variant(Ty::Union(uid), idx, payload.as_deref(), env, cx, span)
             }
@@ -1216,6 +1233,7 @@ impl Compiler {
             ExprKind::Fn(decl) => Ok(Val::Func(Rc::new(FuncVal { decl: decl.clone(), env: env.clone() }))),
             ExprKind::StructType(decl) => self.make_struct(decl, env),
             ExprKind::UnionType(decl) => self.make_union(decl, env),
+            ExprKind::EnumType(decl) => self.make_enum(decl, env),
             ExprKind::TraitType(decl) => {
                 self.traits.push(TraitInfo { name: "<anonymous trait>".into(), named: false, decl: decl.clone(), env: env.clone(), lang: None });
                 Ok(Val::Trait(self.traits.len() as u32 - 1))
@@ -1473,10 +1491,23 @@ impl Compiler {
         self.record_member_ref(&base, field);
         match &base {
             Val::Type(Ty::Struct(sid)) => self.struct_decl(*sid, name, field.span),
+            // `T.from(value)`: the enum option with that value (Question 108).
+            Val::Type(Ty::Union(uid))
+                if name == "from"
+                    && self.unions[*uid as usize].codes.is_some()
+                    && !self.unions[*uid as usize].variants.iter().any(|v| v.0 == "from") =>
+            {
+                Ok(Val::Builtin("enum_from", Box::new(base.clone())))
+            }
+            // `e.value()`: the value an enum option stands for.
+            Val::Union(ty, _, None) | Val::RtUnion(ty, _) if name == "value" && self.enum_codes(*ty).is_some() => {
+                Ok(Val::Builtin("enum_value", Box::new(base.clone())))
+            }
             Val::Type(Ty::Union(uid)) => {
                 let uid = *uid;
                 let Some(idx) = self.unions[uid as usize].variants.iter().position(|v| v.0 == name) else {
-                    return err(field.span, format!("`{}` has no alternative `{name}`", self.unions[uid as usize].name));
+                    let what = if self.unions[uid as usize].codes.is_some() { "option" } else { "alternative" };
+                    return err(field.span, format!("`{}` has no {what} `{name}`", self.unions[uid as usize].name));
                 };
                 let ty = Ty::Union(uid);
                 Ok(match self.unions[uid as usize].variants[idx].1 {
@@ -1606,8 +1637,67 @@ impl Compiler {
             };
             variants.push((name.name.clone(), ty));
         }
-        self.unions.push(UnionInfo { name: "<anonymous union>".into(), named: false, option: false, file: Some(decl.span.file), variants });
+        self.unions.push(UnionInfo { name: "<anonymous union>".into(), named: false, option: false, file: Some(decl.span.file), variants, codes: None });
         Ok(Val::Type(Ty::Union(self.unions.len() as u32 - 1)))
+    }
+
+    /// `enum T { ... }`: a union without payloads whose runtime value is the
+    /// option's value (Question 108), so it needs a `T` DiamondFire stores.
+    fn make_enum(&mut self, decl: &Rc<EnumDecl>, env: &Env) -> R<Val> {
+        let base = self.eval_type(&decl.base, env)?;
+        if !matches!(base, Ty::DfString | Ty::DfNum) {
+            return err(decl.base.span, format!(
+                "an enum's values must be `DfString` or `DfNum` for now, not `{}`",
+                self.ty_name(base)
+            ));
+        }
+        let mut variants = Vec::new();
+        let mut codes: Vec<DfItem> = Vec::new();
+        for (name, value) in &decl.options {
+            if variants.iter().any(|(n, _): &(String, Option<Ty>)| *n == name.name) {
+                return err(name.span, format!("option `{}` is declared twice", name.name));
+            }
+            let v = self.expr(value, env, &mut Cx::comp(), Some(base))?;
+            let code = match (base, v) {
+                (Ty::DfString, Val::Str(s)) => DfItem::Txt(s.to_string()),
+                (Ty::DfNum, Val::Int(n)) => DfItem::Num(n.to_string()),
+                (Ty::DfNum, Val::Float(f)) => DfItem::Num(f.to_string()),
+                (_, Val::Rt(t, Opd::Item { item: item @ (DfItem::Txt(_) | DfItem::Num(_)), .. })) if t == base => item,
+                (_, other) => {
+                    let t = self.ty_of(&other);
+                    return err(value.span, format!("an option's value must be a `{}` constant, found `{}`", self.ty_name(base), self.ty_name(t)));
+                }
+            };
+            // Stored values identify options, so they must differ (Question 108).
+            if let Some(i) = codes.iter().position(|c| *c == code) {
+                return err(value.span, format!("`{}` has the same value as `{}`; an enum's values identify its options, so they must differ", name.name, variants[i].0));
+            }
+            variants.push((name.name.clone(), None));
+            codes.push(code);
+        }
+        if variants.is_empty() {
+            return err(decl.span, "an enum needs at least one option");
+        }
+        self.unions.push(UnionInfo { name: "<anonymous enum>".into(), named: false, option: false, file: Some(decl.span.file), variants, codes: Some((base, codes)) });
+        Ok(Val::Type(Ty::Union(self.unions.len() as u32 - 1)))
+    }
+
+    /// An enum type's value type and option values.
+    fn enum_codes(&self, ty: Ty) -> Option<(Ty, Vec<DfItem>)> {
+        let Ty::Union(uid) = ty else { return None };
+        self.unions[uid as usize].codes.clone()
+    }
+
+    /// The stored value of an enum value, as a value of its value type.
+    fn enum_value(&mut self, v: Val, span: Span) -> R<Val> {
+        match v {
+            Val::Union(ty, idx, None) if let Some((base, codes)) = self.enum_codes(ty) => Ok(Val::rt(base, codes[idx].clone(), false)),
+            Val::RtUnion(ty, leaves) if self.enum_codes(ty).is_some() => Ok(leaves[0].clone()),
+            other => {
+                let t = self.ty_of(&other);
+                err(span, format!("`{}` is not an enum", self.ty_name(t)))
+            }
+        }
     }
 
     // ---- operators ---------------------------------------------------------
@@ -1684,6 +1774,18 @@ impl Compiler {
 
     fn binary_vals(&mut self, op: BinOp, lv: Val, rv: Val, cx: &mut Cx, span: Span) -> R<Val> {
         let (lt, rt) = (self.ty_of(&lv), self.ty_of(&rv));
+        // Enums compare by option: their stored values (Question 108).
+        if lt == rt && self.enum_codes(lt).is_some() && op_is_equality(op) {
+            if let (Val::Union(_, a, _), Val::Union(_, b, _)) = (&lv, &rv) {
+                return Ok(Val::Bool((a == b) == (op == BinOp::Eq)));
+            }
+            let a = self.enum_value(lv, span)?;
+            let b = self.enum_value(rv, span)?;
+            let (a, _, _) = self.item_of(a, cx, span)?;
+            let (b, _, _) = self.item_of(b, cx, span)?;
+            let action = if op == BinOp::Eq { "=" } else { "!=" };
+            return Ok(Val::Rt(Ty::Bool, Opd::Cond(Box::new(Action::new("if_var", action).with_args(vec![a, b])))));
+        }
         if traits::is_user_ty(lt) || traits::is_user_ty(rt) {
             return self.trait_binary(op, lv, rv, cx, span);
         }
@@ -2089,6 +2191,32 @@ impl Compiler {
         let v = self.expr(scrutinee, env, cx, None)?;
         let ty = self.ty_of(&v);
         if v.is_runtime() && !matches!(ty, Ty::Union(_)) {
+            // `.Name` arms on plain text or a number: the value most likely
+            // should have an enum type with those options (Question 108).
+            let first = arms.iter().find_map(|a| match &a.pattern {
+                Pattern::Variant { name, .. } => Some(name.name.clone()),
+                _ => None,
+            });
+            if let Some(opt) = first {
+                // Declarations are evaluated lazily, so search their source.
+                let enums: Vec<String> = self
+                    .structs
+                    .iter()
+                    .flat_map(|info| info.decls.iter())
+                    .filter_map(|(n, Item::Comp { value, .. })| match &value.kind {
+                        ExprKind::EnumType(d) if d.options.iter().any(|(o, _)| o.name == opt) => Some(n.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                let mut d = Diag::error(scrutinee.span, format!("this is a `{}`, which has no options to match `.{opt}` against", self.ty_name(ty)));
+                d = match enums.first() {
+                    Some(e) => d.note(format!(
+                        "give it the enum type `{e}` (for a parameter, `name: {e}`), or check raw text with `{e}.from(...)`, which returns an `Option({e})`"
+                    )),
+                    None => d.note("`.Name` patterns match enum and union values"),
+                };
+                return Err(Ctrl::Err(d));
+            }
             return err(scrutinee.span, "`match` on runtime values other than unions is not lowered to DiamondFire yet");
         }
         if let Ty::Union(uid) = ty {
@@ -2099,7 +2227,8 @@ impl Compiler {
                 match &arm.pattern {
                     Pattern::Variant { name, binding } => {
                         let Some(i) = variants.iter().position(|v| v.0 == name.name) else {
-                            return err(name.span, format!("`{}` has no alternative `{}`", self.ty_name(ty), name.name));
+                            let what = if self.unions[uid as usize].codes.is_some() { "option" } else { "alternative" };
+                            return err(name.span, format!("`{}` has no {what} `{}`", self.ty_name(ty), name.name));
                         };
                         if binding.is_some() && variants[i].1.is_none() {
                             return err(name.span, format!("alternative `{}` has no payload to bind", name.name));
@@ -2176,7 +2305,9 @@ impl Compiler {
         let cond = match pattern {
             Some((idx, _)) if k + 1 < arms.len() => {
                 let code = self.item_of(leaves[0].clone(), cx, span)?.0;
-                Some(if flat {
+                Some(if let Some((_, codes)) = self.enum_codes(ty) {
+                    Action::new("if_var", "=").with_args(vec![code, codes[idx].clone()])
+                } else if flat {
                     let (start, width) = self.flat_range(uid, idx);
                     if width == 1 {
                         Action::new("if_var", "=").with_args(vec![code, DfItem::Num(start.to_string())])
@@ -2373,6 +2504,11 @@ impl Compiler {
         let mut template = String::new();
         let mut volatile = false;
         for (v, vspan) in vals {
+            // An enum shows the value it stands for (Question 108).
+            let v = match v {
+                Val::Union(ty, _, None) | Val::RtUnion(ty, _) if self.enum_codes(ty).is_some() => self.enum_value(v, vspan)?,
+                v => v,
+            };
             match v {
                 Val::Str(_) | Val::Int(_) | Val::Float(_) | Val::Bool(_) => template.push_str(&self.display(&v)),
                 Val::Rt(_, Opd::Item { item: DfItem::Txt(t) | DfItem::Comp(t), volatile: vol }) => {
@@ -2911,6 +3047,7 @@ impl Compiler {
                         return err(args[1].span, "`@lang(\"Option\", ...)` marks the type function that makes optional types");
                     };
                     self.lang_option = Some(f.id());
+                    self.lang_option_fn = Some(f.clone());
                     return Ok(Val::Func(f));
                 }
                 let Some(&lang) = traits::LANG_TRAITS.iter().find(|n| **n == which.as_str()) else {
@@ -3124,6 +3261,51 @@ impl Compiler {
                         });
                 }
                 Ok(Val::Type(self.dict_ty(key, value)))
+            }
+            "enum_value" => {
+                if !args.is_empty() {
+                    return err(span, "`value` takes no arguments");
+                }
+                self.enum_value(recv, span)
+            }
+            "enum_from" => {
+                let Val::Type(ty) = recv else { unreachable!() };
+                if args.len() != 1 {
+                    return err(span, "`from` takes one value");
+                }
+                let (base, codes) = self.enum_codes(ty).unwrap();
+                // The std declares `Option` lazily; evaluate it if nothing has yet.
+                if self.lang_option_fn.is_none()
+                    && let Some(&Ty::Struct(std)) = self.files.get(&PathBuf::from("<std>/df.fl"))
+                {
+                    self.struct_decl(std, "Option", span)?;
+                }
+                let Some(opt_fn) = self.lang_option_fn.clone() else {
+                    return err(span, "`from` needs the standard library's `Option`; import \"df\"");
+                };
+                let opt = self.call(&opt_fn, Some((Val::Type(ty), span, false)), &[], env, &mut Cx::comp(), span)?;
+                let Val::Type(opt_ty @ Ty::Union(oid)) = opt else { unreachable!() };
+                let names: Vec<String> = self.unions[oid as usize].variants.iter().map(|v| v.0.clone()).collect();
+                let (none_i, some_i) = (names.iter().position(|n| n == "None").unwrap(), names.iter().position(|n| n == "Some").unwrap());
+                let x = self.expr(&args[0], env, cx, Some(base))?;
+                let x = self.coerce(x, base, args[0].span)?;
+                if cx.comp {
+                    return err(span, "`from` checks a value at runtime; a compile-time option is written `T.Name`");
+                }
+                let x = self.stabilize(x, cx);
+                let (x, _, _) = self.item_of(x, cx, args[0].span)?;
+                // Start as None, then one test per option.
+                let place = self.make_vars(opt_ty, "from", cx, span, false)?;
+                let none = Val::Union(opt_ty, none_i, None);
+                self.assign_leaves(&place, none, opt_ty, cx, span)?;
+                for (i, code) in codes.iter().enumerate() {
+                    cx.push();
+                    let some = Val::Union(opt_ty, some_i, Some(Box::new(Val::Union(ty, i, None))));
+                    self.assign_leaves(&place, some, opt_ty, cx, span)?;
+                    let then = cx.pop();
+                    cx.emit(Op::If { cond: Action::new("if_var", "=").with_args(vec![x.clone(), code.clone()]), then, otherwise: None });
+                }
+                Ok(place)
             }
             "variant" => {
                 let Val::Union(ty, idx, _) = recv else { unreachable!() };
@@ -3628,7 +3810,7 @@ fn contains_return(b: &Block) -> bool {
     fn expr(e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Return(_) => true,
-            ExprKind::Fn(_) | ExprKind::StructType(_) | ExprKind::UnionType(_) | ExprKind::TraitType(_) => false,
+            ExprKind::Fn(_) | ExprKind::StructType(_) | ExprKind::UnionType(_) | ExprKind::EnumType(_) | ExprKind::TraitType(_) => false,
             ExprKind::Field(x, _) | ExprKind::Unary(_, x) => expr(x),
             ExprKind::QualField(x, _, _) => expr(x),
             // `?` returns early, but the function's final value still applies.
