@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "flang_link",
+  "version": "${version}",
+  "name": "flang link",
+  "description": "Places flang's DiamondFire templates on your plot when you run `flang build --place`.",
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["dev.flang.link.FlangLink"]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.0",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}

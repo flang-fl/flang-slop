@@ -1,0 +1,340 @@
+// flang DiamondFire self-test plot.
+//
+// Build and send:  cargo run -p flang -- build plot-tests/selftest.fl --send
+// Place every template on a dev plot, then type `@test` in chat.
+//
+// Two kinds of checks run:
+// - Automatic: computed on the plot and compared with the expected value.
+// - Manual: the plot shows or does something, and you answer in chat:
+//     @lgtm          it looked right
+//     @no <what>     it did not; describe what happened
+//     @<code>        type the code the check showed you
+//     @skip          skip this check
+//   Some manual checks ask for an action instead, such as sneaking.
+//
+// Every result is printed in chat, followed by a summary. Paste the summary
+// and any red lines back into the conversation.
+
+comp df = @import("df");
+
+// ---- results -----------------------------------------------------------------
+
+comp passed = df.Game(DfNum) { name = "selftest.passed" };
+comp failed = df.Game(DfNum) { name = "selftest.failed" };
+comp skipped = df.Game(DfNum) { name = "selftest.skipped" };
+// Manual check waiting for an answer: 1..LAST, or 0 when none is.
+comp step = df.Game(DfNum) { name = "selftest.step" };
+// The code an echo check expects, or "" for a yes/no check.
+comp expected = df.Game(DfString) { name = "selftest.expected" };
+// Name of the manual check in progress.
+comp current = df.Game(DfString) { name = "selftest.current" };
+
+comp LAST = 9;
+
+fn pass(name: DfString) {
+    passed.add(1);
+    df.broadcast("<green>✔ {name}");
+}
+
+fn fail(name: DfString, detail: DfString) {
+    failed.add(1);
+    df.broadcast("<red>✘ {name}</red> <gray>{detail}");
+}
+
+fn check(name: DfString, ok: bool) {
+    if ok { pass(name); } else { fail(name, "condition was false"); }
+}
+
+fn check_num(name: DfString, got: DfNum, want: DfNum) {
+    if got == want { pass(name); } else { fail(name, "got {got}, expected {want}"); }
+}
+
+fn check_text(name: DfString, got: DfString, want: DfString) {
+    if got == want { pass(name); } else { fail(name, "got \"{got}\", expected \"{want}\""); }
+}
+
+// ---- automatic checks ----------------------------------------------------------
+
+// A runtime number the compiler cannot fold, so arithmetic really runs on DF.
+inline fn rt(comp n: i32) -> DfNum { df.random(df.num(n), df.num(n)) }
+
+fn auto_numbers() {
+    let seven = rt(7);
+    check_num("add", seven + 2, 9);
+    check_num("subtract to negative", seven - 10, -3);
+    check_num("multiply", seven * 3, 21);
+    check_num("divide gives a fraction", seven / 2, 3.5);
+    check_num("remainder", seven % 3, 1);
+    check("less than", seven < 8);
+    check("not greater than", !(seven > 8));
+    check("equality", seven == 7);
+    check("inequality", seven != 6);
+    let mut n: DfNum = 1;
+    n += 4;
+    n *= 2;
+    n -= 1;
+    check_num("compound assignment", n, 9);
+}
+
+fn auto_control() {
+    let three = rt(3);
+
+    let mut count: DfNum = 0;
+    let mut sum: DfNum = 0;
+    for i in 0..three {
+        count += 1;
+        sum += i;
+    }
+    check_num("range 0..3 runs 3 times", count, 3);
+    check_num("range 0..3 visits 0, 1, 2", sum, 3);
+
+    let mut empty: DfNum = 0;
+    for i in three..three {
+        empty += 1;
+    }
+    check_num("empty range runs 0 times", empty, 0);
+
+    let mut w: DfNum = 0;
+    while w < 100 {
+        w += 1;
+        if w == 5 { break; }
+    }
+    check_num("while with break", w, 5);
+
+    let mut odd: DfNum = 0;
+    for i in 0..rt(6) {
+        if i % 2 == 0 { continue; }
+        odd += 1;
+    }
+    check_num("for with continue", odd, 3);
+
+    let yes = three == 3;
+    let no = three == 4;
+    check("&& true", yes && !no);
+    check("&& false", !(yes && no));
+    check("|| true", no || yes);
+    check("|| false", !(no || no));
+
+    let pick = if three > 2 { rt(10) } else { rt(20) };
+    check_num("if as a value", pick, 10);
+    let label = if three > 5 { "big" } else { "small" };
+    check_text("if choosing text", label, "small");
+}
+
+comp Pair = struct { quotient: DfNum, rest: DfNum }
+
+fn divmod(a: DfNum, b: DfNum) -> Pair {
+    Pair { quotient = (a - a % b) / b, rest = a % b }
+}
+
+fn clamp(x: DfNum, low: DfNum, high: DfNum) -> DfNum {
+    if x < low { return low; }
+    if x > high { return high; }
+    return x;
+}
+
+fn auto_functions() {
+    let r = divmod(rt(17), rt(5));
+    check_num("function returns a struct (field 1)", r.quotient, 3);
+    check_num("function returns a struct (field 2)", r.rest, 2);
+    check_num("early return (low)", clamp(rt(-4), 0, 10), 0);
+    check_num("early return (high)", clamp(rt(40), 0, 10), 10);
+    check_num("early return (fallthrough)", clamp(rt(4), 0, 10), 4);
+}
+
+fn auto_text() {
+    let n = rt(3);
+    let s: DfString = "n={n}";
+    check_text("interpolate a whole number", s, "n=3");
+    let half = n / 2;
+    let h: DfString = "{half}";
+    check_text("interpolate a fraction", h, "1.5");
+    check("starts_with", df.starts_with("hello world", "hello"));
+    check("ends_with", df.ends_with("hello world", "world"));
+    check("contains", df.contains("hello world", "o w"));
+    check("does not start with", !df.starts_with("hello", "world"));
+}
+
+comp score = df.Game(DfNum) { name = "selftest.score" };
+comp coins = df.PerPlayer(DfNum) { name = "selftest.coins", saved = false };
+
+fn auto_storage(p: df.Player) {
+    score.set(10);
+    score.add(5);
+    score.sub(2);
+    check_num("game variable set/add/sub", score.get(), 13);
+
+    coins.set(p, 5);
+    coins.add(p, 2);
+    check_num("per-player variable", coins.get(p), 7);
+
+    // A variable name built at runtime must resolve %var(...) when the
+    // variable is written: write "selftest.dyn.<k>" with k = 1, then read
+    // the literal name "selftest.dyn.1".
+    let k = rt(1);
+    @var(DfNum, "selftest.dyn.{k}", "game") = rt(42);
+    check_num("%var in a variable name", @var(DfNum, "selftest.dyn.1", "game"), 42);
+}
+
+fn auto_players(p: df.Player) {
+    let mut seen: DfNum = 0;
+    let mut found_me: DfNum = 0;
+    for other in df.players() {
+        seen += 1;
+        if other.uuid == p.uuid { found_me = 1; }
+    }
+    check_num("for over players() counts everyone", seen, df.player_count());
+    check_num("players() includes you", found_me, 1);
+    check("health is above zero", p.health() > 0);
+    check("you are standing on the ground", p.is_grounded());
+    check("you are not sneaking", !p.is_sneaking());
+}
+
+fn run_auto(p: df.Player) {
+    df.broadcast("<yellow>— automatic checks —");
+    auto_numbers();
+    auto_control();
+    auto_functions();
+    auto_text();
+    auto_storage(p);
+    auto_players(p);
+}
+
+// ---- manual checks --------------------------------------------------------------
+
+// A random four-digit code for echo checks.
+fn new_code() -> DfString {
+    let code = df.random(1000, 9999);
+    let text: DfString = "{code}";
+    expected.set(text);
+    text
+}
+
+inline fn ask(p: df.Player, name: DfString, question: DfStyled) {
+    current.set(name);
+    expected.set("");
+    p.send("<aqua>? {name}:</aqua> {question} <gray>(@lgtm / @no <what you saw>)");
+}
+
+inline fn ask_code(p: df.Player, name: DfString, where: DfStyled) {
+    current.set(name);
+    p.send("<aqua>? {name}:</aqua> type @ followed by the code {where}");
+}
+
+fn show_step(p: df.Player) {
+    let s = step.get();
+    if s <= df.num(LAST) { p.send("<dark_gray>[{s}/{LAST}]"); }
+    if s == 1 {
+        let code = new_code();
+        p.action_bar("<gold>code: {code}");
+        ask_code(p, "action bar", "shown in your action bar");
+    } else if s == 2 {
+        let code = new_code();
+        p.title("<gold>flang", "code {code}");
+        ask_code(p, "title", "in the title's subtitle");
+    } else if s == 3 {
+        let code = new_code();
+        p.send("<white>{p.name()}, your code is <bold>{code}");
+        ask_code(p, "message with your name", "in the line above");
+    } else if s == 4 {
+        p.send("<gold>gold</gold> <bold>bold</bold> <italic>italic</italic> <#ff55ff>pink</#ff55ff> <underlined>underlined");
+        ask(p, "styled text", "Is the line above gold, bold, italic, pink and underlined in that order?");
+    } else if s == 5 {
+        p.play_sound(df.sound("minecraft:entity.experience_orb.pickup"));
+        ask(p, "sound", "Did you hear an experience orb pickup sound?");
+    } else if s == 6 {
+        p.give(df.items("minecraft:diamond", 3));
+        ask(p, "give item", "Did you receive 3 diamonds?");
+    } else if s == 7 {
+        current.set("sneak event");
+        expected.set("<sneak>");
+        p.send("<aqua>? sneak event:</aqua> sneak now (hold shift for a moment)");
+    } else if s == 8 {
+        p.launch_up(10);
+        ask(p, "launch up", "Were you launched upward?");
+    } else if s == 9 {
+        p.send("<gray>counting down…");
+        for i in 0..3 {
+            p.send("<yellow>{3 - i}");
+            df.wait_seconds(1);
+        }
+        ask(p, "wait", "Did 3, 2, 1 appear about one second apart?");
+    } else {
+        step.set(0);
+        df.broadcast("<yellow>— done: <green>{passed.get()} passed</green>, <red>{failed.get()} failed</red>, <gray>{skipped.get()} skipped</gray> —");
+    }
+}
+
+fn next_step(p: df.Player) {
+    step.add(1);
+    show_step(p);
+}
+
+fn start(p: df.Player) {
+    passed.set(0);
+    failed.set(0);
+    skipped.set(0);
+    run_auto(p);
+    df.broadcast("<yellow>— manual checks —");
+    step.set(0);
+    next_step(p);
+}
+
+// ---- events ---------------------------------------------------------------------
+
+fn on_join(e: df.Join) {
+    e.player().send("<yellow>flang self-test: type <white>@test</white> to run the checks.");
+}
+
+fn on_chat(e: df.Chat) {
+    let msg = e.message();
+    if !df.starts_with(msg, "@") { return; }
+    e.cancel();
+    let p = e.player();
+    p.send("<dark_gray>> {msg}");
+    if msg == "@test" {
+        start(p);
+        return;
+    }
+    if step.get() == 0 {
+        p.send("<gray>No check is waiting. Type @test to run the checks.");
+        return;
+    }
+    let want = expected.get();
+    let name = current.get();
+    if msg == "@skip" {
+        skipped.add(1);
+        p.send("<gray>– skipped {name}");
+    } else if want == "<sneak>" {
+        p.send("<gray>Sneak to answer this one, or @skip.");
+        return;
+    } else if want == "" {
+        if msg == "@lgtm" { pass(name); } else { fail(name, "you said: {msg}"); }
+    } else {
+        if msg == "@{want}" { pass(name); } else { fail(name, "you typed {msg}, expected @{want}"); }
+    }
+    next_step(p);
+}
+
+fn on_sneak(e: df.Sneak) {
+    if expected.get() != "<sneak>" { return; }
+    expected.set("");
+    let p = e.player();
+    pass("sneak event fired");
+    // The event fires before the sneaking state changes (see
+    // `Player.is_sneaking`), so check it a tick later. Keep holding shift.
+    df.wait(1);
+    check("is_sneaking() one tick after the Sneak event", p.is_sneaking());
+    next_step(p);
+}
+
+comp build = comp fn(ctx: BuildContext) {
+    match ctx {
+        .DiamondFire(plot) => {
+            plot.handle(on_join);
+            plot.handle(on_chat);
+            plot.handle(on_sneak);
+        }
+        .Native(_) => @compile_error("the self-test runs on DiamondFire"),
+    }
+}

@@ -270,3 +270,79 @@ fn examples_analyze_without_diagnostics() {
         assert!(errors.is_empty(), "{name}:\n{}", errors.join("\n"));
     }
 }
+
+#[test]
+fn selftest_plot_compiles() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plot-tests/selftest.fl");
+    let c = match flang::compile_df(&path) {
+        Ok(c) => c,
+        Err((c, d)) => panic!("{}", d.render(&c.sources)),
+    };
+    for event in ["Join", "Chat", "Sneak"] {
+        assert!(c.lines.iter().any(|l| l.kind == LineKind::Event && l.name == event), "missing {event} line");
+    }
+    for line in &c.lines {
+        assert!(flang::df::ir::block_count(&line.ops) <= 150, "{} is too long for one code line", line.name);
+    }
+}
+
+#[test]
+fn analysis_recovers_after_errors_and_offers_fixes() {
+    let (a, src) = analyze_src(&format!(
+        "comp df = @import(\"df\");
+        fn h(e: df.Join) {{
+            let p = e.player();
+            let broken = p.nonexistent();
+            broken.send(\"no cascade\");
+            p.sned(\"typo\");
+            let n = df.random(1, 6);
+            let total = n + 1;
+            p.health();
+            totl.send(\"x\");
+        }}
+        {BUILD}"
+    ));
+    let messages: Vec<_> = a.diags.iter().filter(|d| !d.warning).map(|d| d.message.as_str()).collect();
+    assert!(messages.iter().any(|m| m.contains("no member `nonexistent`")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("did you mean `send`")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("unused value")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("unknown name `totl`") && m.contains("`total`")), "{messages:?}");
+    // The poisoned `broken` does not produce a second error.
+    assert_eq!(messages.len(), 4, "{messages:?}");
+
+    let fix = |needle: &str| {
+        a.diags.iter().find(|d| d.message.contains(needle)).and_then(|d| d.fixes.first()).cloned().expect(needle)
+    };
+    let send = fix("did you mean `send`");
+    assert_eq!(&src[send.span.lo as usize..send.span.hi as usize], "sned");
+    assert_eq!(send.replacement, "send");
+    let discard = fix("unused value");
+    assert_eq!(discard.span.lo, discard.span.hi);
+    assert_eq!(discard.replacement, "_ = ");
+
+    let ty = |name: &str| {
+        let at = src.find(&format!("let {name} ")).unwrap() as u32 + 4;
+        a.compiler.let_types.iter().find(|(s, _)| s.lo == at).map(|(_, t)| t.clone())
+    };
+    assert_eq!(ty("p").as_deref(), Some("Player"));
+    assert_eq!(ty("n").as_deref(), Some("DfNum"));
+
+    let join = a.compiler.lines.iter().find(|l| l.name == "Join").expect("Join line still built");
+    assert_eq!(join.sources.len(), 1);
+    // Lines lowered only to check unreached code are not part of the build.
+    assert!(!a.compiler.lines.iter().any(|l| l.name == "h"), "{:?}", a.compiler.lines.iter().map(|l| &l.name).collect::<Vec<_>>());
+    assert!(src[join.sources[0].lo as usize..].starts_with("fn h"));
+}
+
+#[test]
+fn unused_value_at_the_end_of_a_unit_function() {
+    let (a, src) = analyze_src(&format!(
+        "comp df = @import(\"df\");
+        fn h(e: df.Join) {{ e.player().health() }}
+        {BUILD}"
+    ));
+    let d = a.diags.iter().find(|d| d.message.contains("unused value of type `DfNum`")).expect("unused value reported");
+    let fix = &d.fixes[0];
+    assert_eq!(&src[fix.span.lo as usize..fix.span.hi as usize], "e.player().health()");
+    assert_eq!(fix.replacement, "_ = e.player().health();");
+}

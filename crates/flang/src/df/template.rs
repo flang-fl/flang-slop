@@ -46,8 +46,23 @@ pub fn template_item(line: &Line) -> Json {
         "/give @s minecraft:ender_chest[minecraft:custom_data={custom_data},minecraft:custom_name={}]",
         snbt_string(&name_text)
     );
+    // The line starter's sign, which `flang-link` uses to find an existing
+    // copy of this line to replace.
+    let sign0 = match line.header.block.as_str() {
+        "event" => "PLAYER EVENT",
+        "game_event" => "GAME EVENT",
+        "entity_event" => "ENTITY EVENT",
+        "func" => "FUNCTION",
+        "process" => "PROCESS",
+        other => other,
+    };
+    let sign1 = line.header.data.clone().unwrap_or_else(|| line.header.action.clone());
     json!({
         "name": label,
+        "display_name": format!("flang: {label}"),
+        "template_data": template_text,
+        "sign0": sign0,
+        "sign1": sign1,
         "kind": match line.kind { LineKind::Event => "event", LineKind::Function => "function" },
         "item_nbt": item_nbt,
         "give_command": give_command,

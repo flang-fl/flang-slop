@@ -152,6 +152,8 @@ pub struct DfirExpr {
     /// Code block identifier, such as `player_action` or `game_value`.
     pub block: Ident,
     pub action: String,
+    /// Span of the action string literal, quotes included.
+    pub action_span: Span,
     pub target: Option<String>,
     pub negated: bool,
     pub args: Vec<Expr>,

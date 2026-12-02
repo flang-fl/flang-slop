@@ -548,7 +548,7 @@ impl Parser {
     /// `@dfir <block> "<Action>" [target "<T>"] [not] [args(...)] [tags(...)]`
     fn dfir(&mut self) -> DResult<DfirExpr> {
         let block = self.ident()?;
-        let (action, _) = self.string_lit()?;
+        let (action, action_span) = self.string_lit()?;
         let mut target = None;
         let mut negated = false;
         let mut args = Vec::new();
@@ -589,7 +589,7 @@ impl Parser {
                 break;
             }
         }
-        Ok(DfirExpr { block, action, target, negated, args, tags, default_tags })
+        Ok(DfirExpr { block, action, action_span, target, negated, args, tags, default_tags })
     }
 
     /// Split a raw string literal into literal text and `{expr}` parts.

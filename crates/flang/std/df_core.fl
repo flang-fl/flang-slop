@@ -92,6 +92,9 @@ comp Player = struct {
         @dfir player_action "SetHealth" args(health);
         reset_selection();
     }
+    // Adds an upward velocity of `power / 10` blocks per tick (verified in
+    // Hypercube's LaunchPlayerUpAction); a normal jump is about power 4.
+    // A negative power launches downward.
     inline fn launch_up(self: Player, power: DfNum) {
         self.select();
         @dfir player_action "LaunchUp" args(power) tags(..default);
@@ -116,6 +119,9 @@ comp Player = struct {
         reset_selection();
         value
     }
+    // Inside the Sneak event this is still false: the event fires before the
+    // player's sneaking state changes (verified on a plot, 2026-12-02).
+    // Wait a tick first, or treat the event itself as "started sneaking".
     inline fn is_sneaking(self: Player) -> bool {
         self.select();
         let value = @dfir if_player "IsSneaking" target "Selection";
@@ -186,6 +192,17 @@ inline fn random(min: DfNum, max: DfNum) -> DfNum {
 inline fn timestamp() -> DfNum { @dfir game_value "Timestamp" }
 
 // Print to the plot's debug log (Question 063's debug channel, provisionally).
+// Text tests (case-sensitive).
+inline fn starts_with(text: DfString, prefix: DfString) -> bool {
+    @dfir if_var "StartsWith" args(text, prefix) tags(..default)
+}
+inline fn ends_with(text: DfString, suffix: DfString) -> bool {
+    @dfir if_var "EndsWith" args(text, suffix) tags(..default)
+}
+inline fn contains(text: DfString, part: DfString) -> bool {
+    @dfir if_var "Contains" args(text, part) tags(..default)
+}
+
 inline fn debug(message: DfStyled) { @dfir control "PrintDebug" args(message); }
 
 // ---- storage handles (Question 071) -----------------------------------------
@@ -270,6 +287,11 @@ comp PlayerEvent = comp fn(comp name: str, comp cancellable: bool) -> type {
         inline fn cancel(self: Self) {
             @if !cancellable { @compile_error("the {name} event cannot be cancelled"); }
             @dfir game_action "CancelEvent";
+        }
+        // The chat message the player sent (Chat event only).
+        inline fn message(self: Self) -> DfString {
+            @if name != "Chat" { @compile_error("only the Chat event has a message; this is {name}"); }
+            @dfir game_value "Event Message" target "Default"
         }
     }
 }

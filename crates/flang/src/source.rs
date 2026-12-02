@@ -59,17 +59,27 @@ pub struct Diag {
     pub warning: bool,
     /// Call sites (outermost last) when the error is inside another file's code.
     pub call_sites: Vec<Span>,
+    /// Edits that would resolve the problem, for editor quick fixes.
+    pub fixes: Vec<Fix>,
+}
+
+/// Replace `span` with `replacement` (an empty span inserts).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fix {
+    pub title: String,
+    pub span: Span,
+    pub replacement: String,
 }
 
 impl Diag {
     pub fn error(span: Span, message: impl Into<String>) -> Self {
-        Diag { message: message.into(), span: Some(span), notes: Vec::new(), warning: false, call_sites: Vec::new() }
+        Diag { message: message.into(), span: Some(span), notes: Vec::new(), warning: false, call_sites: Vec::new(), fixes: Vec::new() }
     }
     pub fn global(message: impl Into<String>) -> Self {
-        Diag { message: message.into(), span: None, notes: Vec::new(), warning: false, call_sites: Vec::new() }
+        Diag { message: message.into(), span: None, notes: Vec::new(), warning: false, call_sites: Vec::new(), fixes: Vec::new() }
     }
     pub fn warning(span: Span, message: impl Into<String>) -> Self {
-        Diag { message: message.into(), span: Some(span), notes: Vec::new(), warning: true, call_sites: Vec::new() }
+        Diag { message: message.into(), span: Some(span), notes: Vec::new(), warning: true, call_sites: Vec::new(), fixes: Vec::new() }
     }
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.notes.push(note.into());
@@ -77,6 +87,11 @@ impl Diag {
     }
 
     /// Render with source context. Uses `ariadne` for labelled snippets.
+    pub fn fix(mut self, title: impl Into<String>, span: Span, replacement: impl Into<String>) -> Diag {
+        self.fixes.push(Fix { title: title.into(), span, replacement: replacement.into() });
+        self
+    }
+
     pub fn render(&self, sources: &SourceMap) -> String {
         use ariadne::{Config, Label, Report, ReportKind, Source};
         let kind = if self.warning { ReportKind::Warning } else { ReportKind::Error };

@@ -42,25 +42,114 @@ enum Command {
         /// Send the templates to CodeClient (ws://localhost:31375) after building.
         #[arg(long)]
         send: bool,
+        /// Place the templates on your plot with the flang-link mod, replacing
+        /// lines with the same event or function name.
+        #[arg(long, conflicts_with = "send")]
+        place: bool,
     },
     /// Send a built template item list to CodeClient.
     Send { items: PathBuf },
+    /// Place a built template item list with the flang-link mod.
+    Place {
+        items: PathBuf,
+        /// Keep existing lines with the same name and place new copies beside them.
+        #[arg(long)]
+        no_replace: bool,
+    },
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
-        Command::Check { file, target } => build(&file, target, None, false, false, true),
-        Command::Build { file, target, output, print, send } => build(&file, target, output, print, send, false),
-        Command::Send { items } => match std::fs::read_to_string(&items)
-            .map_err(|e| e.to_string())
-            .and_then(|t| serde_json::from_str::<Json>(&t).map_err(|e| e.to_string()))
-        {
-            Ok(Json::Array(list)) => send(&list),
-            Ok(_) => fail("expected a JSON array of template items"),
-            Err(e) => fail(&format!("cannot read `{}`: {e}", items.display())),
+        Command::Check { file, target } => build(&file, target, None, false, Deliver::None, true),
+        Command::Build { file, target, output, print, send, place } => {
+            let deliver = if place { Deliver::Place } else if send { Deliver::Send } else { Deliver::None };
+            build(&file, target, output, print, deliver, false)
+        }
+        Command::Send { items } => match read_items(&items) {
+            Ok(list) => send(&list),
+            Err(e) => fail(&e),
+        },
+        Command::Place { items, no_replace } => match read_items(&items) {
+            Ok(list) => place(&list, &items.display().to_string(), !no_replace),
+            Err(e) => fail(&e),
         },
     }
+}
+
+#[derive(Clone, Copy)]
+enum Deliver {
+    None,
+    Send,
+    Place,
+}
+
+fn read_items(path: &Path) -> Result<Vec<Json>, String> {
+    match std::fs::read_to_string(path)
+        .map_err(|e| e.to_string())
+        .and_then(|t| serde_json::from_str::<Json>(&t).map_err(|e| e.to_string()))
+    {
+        Ok(Json::Array(list)) => Ok(list),
+        Ok(_) => Err("expected a JSON array of template items".into()),
+        Err(e) => Err(format!("cannot read `{}`: {e}", path.display())),
+    }
+}
+
+/// Port the flang-link mod listens on (`mod/`).
+const LINK_PORT: u16 = 31376;
+
+/// Ask the flang-link mod to place the templates, printing its progress.
+fn place(items: &[Json], source: &str, replace: bool) -> ExitCode {
+    use std::io::{BufRead, BufReader, Write};
+    let mut templates = Vec::new();
+    for item in items {
+        let (Some(label), Some(display), Some(data), Some(sign0), Some(sign1)) = (
+            item["name"].as_str(),
+            item["display_name"].as_str(),
+            item["template_data"].as_str(),
+            item["sign0"].as_str(),
+            item["sign1"].as_str(),
+        ) else {
+            return fail("template item list is from an older flang; rebuild it");
+        };
+        templates.push(serde_json::json!({
+            "label": label, "display_name": display, "template_data": data, "sign0": sign0, "sign1": sign1,
+        }));
+    }
+    let request = serde_json::json!({ "type": "place", "source": source, "replace": replace, "templates": templates });
+    let mut stream = match std::net::TcpStream::connect(("127.0.0.1", LINK_PORT)) {
+        Ok(s) => s,
+        Err(e) => {
+            return fail(&format!(
+                "cannot reach the flang-link mod on port {LINK_PORT} ({e}); start Minecraft with mod/build/libs/flang-link-*.jar installed"
+            ));
+        }
+    };
+    if let Err(e) = writeln!(stream, "{request}") {
+        return fail(&format!("flang-link connection failed: {e}"));
+    }
+    for line in BufReader::new(stream).lines() {
+        let Ok(line) = line else { break };
+        let Ok(event) = serde_json::from_str::<Json>(&line) else { continue };
+        match event["event"].as_str().unwrap_or("") {
+            "progress" => println!("  {}", event["message"].as_str().unwrap_or("")),
+            "placed" => println!(
+                "  {} {:<24} at {}, {}, {}",
+                if event["replaced"].as_bool() == Some(true) { "replaced" } else { "placed  " },
+                event["label"].as_str().unwrap_or(""),
+                event["x"],
+                event["y"],
+                event["z"],
+            ),
+            "done" => {
+                println!("done: {} placed, {} replaced", event["placed"], event["replaced"]);
+                return ExitCode::SUCCESS;
+            }
+            "error" => return fail(event["message"].as_str().unwrap_or("flang-link reported an error")),
+            _ => {}
+        }
+    }
+    fail("flang-link closed the connection before finishing")
 }
 
 fn fail(msg: &str) -> ExitCode {
@@ -68,7 +157,7 @@ fn fail(msg: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn build(file: &Path, target: Target, output: Option<PathBuf>, print: bool, send_items: bool, check_only: bool) -> ExitCode {
+fn build(file: &Path, target: Target, output: Option<PathBuf>, print: bool, deliver: Deliver, check_only: bool) -> ExitCode {
     if let Target::Pc = target {
         return fail("the PC backend is not part of this DiamondFire MVP yet; use `--target df`");
     }
@@ -105,8 +194,10 @@ fn build(file: &Path, target: Target, output: Option<PathBuf>, print: bool, send
         }
     }
     println!("wrote {} template(s) to {}", items.len(), output.display());
-    if send_items {
-        return send(&items);
+    match deliver {
+        Deliver::Send => return send(&items),
+        Deliver::Place => return place(&items, &file.display().to_string(), true),
+        Deliver::None => {}
     }
     ExitCode::SUCCESS
 }

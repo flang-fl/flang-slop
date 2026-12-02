@@ -25,6 +25,7 @@ comp build = comp fn(ctx: BuildContext) {
 ```bash
 cargo run -p flang -- build examples/coin_rush.fl --print   # writes examples/coin_rush.df.json
 cargo run -p flang -- build examples/coin_rush.fl --send    # also gives the templates through CodeClient
+cargo run -p flang -- build examples/coin_rush.fl --place   # places them on your plot with the flang-link mod (mod/)
 ```
 
 The standard library is written in flang: [`crates/flang/std/df_core.fl`](crates/flang/std/df_core.fl) plus event types generated from the action dump by `scripts/gen_df_events.py` (`scripts/gen_df_std.sh` assembles `std/df.fl`). Everything in it is provisional; see `design/001_Design.md` and questions 077–081.
@@ -34,13 +35,19 @@ The standard library is written in flang: [`crates/flang/std/df_core.fl`](crates
 - `crates/flang` — compiler library and `flang` CLI.
 - `crates/flang-lsp` — language server (`flang-lsp`), built on the compiler's analysis.
 - `editors/intellij` — IntelliJ Platform plugin (RustRover, IntelliJ IDEA, and other 2025.2+ IDEs).
+- `mod/` — `flang-link`, a Fabric mod that places templates on your plot (`flang build --place`).
+- `plot-tests/` — programs that verify the compiler's output on a real plot.
 - `design/` — language design questions and decisions.
 - `examples/` — example programs.
 
 ## Editor support
 
 The language server re-runs the compiler's staged analysis on the file whose `build` reaches the edited file. It reports:
-- diagnostics, including errors in functions, `inline fn`s and struct methods that `build` does not reach, and errors inside the standard library shown at your call site;
+- diagnostics, including errors in functions, `inline fn`s and struct methods that `build` does not reach, and errors inside the standard library shown at your call site. After an error, analysis continues with the next statement, so one pass reports every independent error in a function. Diagnostics are recomputed 250 ms after you stop typing;
+- quick fixes for "did you mean" suggestions (names, members, `@dfir` actions), discarding an unused value with `_ =`, and wrapping a plain number in `@num(...)` where a `DfNum` is expected;
+- a block count above each event handler and function ("event Join · 6 blocks"), with a warning past 150 blocks. Clicking it opens the DiamondFire code that line compiles to;
+- parameter hints while typing a call, and inferred types after `let` names;
+- completion and hover docs inside `@dfir`: block names, actions, game values, targets, tags and tag options, from the bundled action dump;
 - hover with the types and compile-time values the compiler computed, plus `//` doc comments;
 - go to definition, including into the standard library;
 - find usages;

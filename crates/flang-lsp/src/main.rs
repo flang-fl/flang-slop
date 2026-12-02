@@ -7,11 +7,18 @@
 
 mod text;
 
+mod dfir;
+mod signature;
+
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
 
 use flang::Analysis;
+use flang::df::ir::{LineKind, block_count, pretty};
 use flang::ast::{ExprKind, Item};
 use flang::sema::{COMPLETION_SENTINEL, Completion, CompletionKind as CK, INSTANCE_COMPLETION_SENTINEL};
 use flang::source::{Diag, FileId, SourceMap, Span};
@@ -21,7 +28,8 @@ use lsp_types::notification::{
     PublishDiagnostics,
 };
 use lsp_types::request::{
-    Completion as CompletionRequest, DocumentSymbolRequest, GotoDefinition, HoverRequest, References, Request as _,
+    CodeActionRequest, CodeLensRequest, Completion as CompletionRequest, DocumentSymbolRequest, ExecuteCommand,
+    GotoDefinition, HoverRequest, InlayHintRequest, References, Request as _, ShowDocument, SignatureHelpRequest,
 };
 use lsp_types::*;
 use text::{offset_to_position, path_to_uri, position_to_offset, uri_to_path};
@@ -65,8 +73,20 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
         references_provider: Some(OneOf::Left(true)),
         document_symbol_provider: Some(OneOf::Left(true)),
         completion_provider: Some(CompletionOptions {
-            trigger_characters: Some(vec![".".into(), "@".into()]),
+            trigger_characters: Some(vec![".".into(), "@".into(), "\"".into()]),
             ..Default::default()
+        }),
+        signature_help_provider: Some(SignatureHelpOptions {
+            trigger_characters: Some(vec!["(".into(), ",".into()]),
+            retrigger_characters: None,
+            work_done_progress_options: Default::default(),
+        }),
+        inlay_hint_provider: Some(OneOf::Left(true)),
+        code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
+        code_lens_provider: Some(CodeLensOptions { resolve_provider: Some(false) }),
+        execute_command_provider: Some(ExecuteCommandOptions {
+            commands: vec![SHOW_DF_CODE.into()],
+            work_done_progress_options: Default::default(),
         }),
         ..Default::default()
     };
@@ -87,6 +107,13 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
     Ok(())
 }
 
+/// Command behind the block-count code lenses: open a line's generated code.
+const SHOW_DF_CODE: &str = "flang.showDfCode";
+/// Lines longer than this are flagged (matches `flang build`).
+const LONG_LINE: usize = 150;
+/// Quiet time after an edit before diagnostics are recomputed.
+const DEBOUNCE: Duration = Duration::from_millis(250);
+
 struct Server {
     conn: Connection,
     workspace: Option<PathBuf>,
@@ -95,15 +122,49 @@ struct Server {
     docs: HashMap<PathBuf, String>,
     /// Files we last published diagnostics for, so they can be cleared.
     published: HashSet<PathBuf>,
+    /// Bumped on every document change; cached results from older
+    /// generations are stale.
+    generation: u64,
+    analyses: RefCell<HashMap<PathBuf, (u64, Rc<Analysis>)>>,
+    roots: RefCell<HashMap<PathBuf, (u64, PathBuf)>>,
+    /// Edited documents whose diagnostics are waiting for the debounce.
+    dirty: HashSet<PathBuf>,
+    next_request: std::cell::Cell<i32>,
 }
 
 impl Server {
     fn new(conn: Connection, workspace: Option<PathBuf>) -> Server {
-        Server { conn, workspace, std_path: write_std(), docs: HashMap::new(), published: HashSet::new() }
+        Server {
+            conn,
+            workspace,
+            std_path: write_std(),
+            docs: HashMap::new(),
+            published: HashSet::new(),
+            generation: 0,
+            analyses: RefCell::default(),
+            roots: RefCell::default(),
+            dirty: HashSet::new(),
+            next_request: std::cell::Cell::new(0),
+        }
     }
 
     fn run(&mut self) -> Result<(), Box<dyn Error + Sync + Send>> {
-        while let Ok(msg) = self.conn.receiver.recv() {
+        loop {
+            let msg = if self.dirty.is_empty() {
+                match self.conn.receiver.recv() {
+                    Ok(m) => m,
+                    Err(_) => break,
+                }
+            } else {
+                match self.conn.receiver.recv_timeout(DEBOUNCE) {
+                    Ok(m) => m,
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                        self.flush();
+                        continue;
+                    }
+                    Err(_) => break,
+                }
+            };
             match msg {
                 Message::Request(req) => {
                     if self.conn.handle_shutdown(&req)? {
@@ -118,12 +179,28 @@ impl Server {
         Ok(())
     }
 
+    /// Publish diagnostics for edited documents, once per root file.
+    fn flush(&mut self) {
+        let dirty: Vec<PathBuf> = self.dirty.drain().collect();
+        let mut done = HashSet::new();
+        for path in dirty {
+            if done.insert(self.root_for(&path)) {
+                self.publish(&path);
+            }
+        }
+    }
+
+    fn changed(&mut self) {
+        self.generation += 1;
+    }
+
     fn notification(&mut self, n: Notification) {
         match n.method.as_str() {
             DidOpenTextDocument::METHOD => {
                 let Ok(p) = serde_json::from_value::<DidOpenTextDocumentParams>(n.params) else { return };
                 if let Some(path) = canonical(&p.text_document.uri) {
                     self.docs.insert(path.clone(), p.text_document.text);
+                    self.changed();
                     self.publish(&path);
                 }
             }
@@ -131,12 +208,15 @@ impl Server {
                 let Ok(p) = serde_json::from_value::<DidChangeTextDocumentParams>(n.params) else { return };
                 if let (Some(path), Some(change)) = (canonical(&p.text_document.uri), p.content_changes.into_iter().last()) {
                     self.docs.insert(path.clone(), change.text);
-                    self.publish(&path);
+                    self.changed();
+                    self.dirty.insert(path);
                 }
             }
             DidSaveTextDocument::METHOD => {
                 let Ok(p) = serde_json::from_value::<DidSaveTextDocumentParams>(n.params) else { return };
                 if let Some(path) = canonical(&p.text_document.uri) {
+                    self.changed();
+                    self.dirty.remove(&path);
                     self.publish(&path);
                 }
             }
@@ -144,6 +224,8 @@ impl Server {
                 let Ok(p) = serde_json::from_value::<DidCloseTextDocumentParams>(n.params) else { return };
                 if let Some(path) = canonical(&p.text_document.uri) {
                     self.docs.remove(&path);
+                    self.dirty.remove(&path);
+                    self.changed();
                 }
             }
             _ => {}
@@ -160,6 +242,11 @@ impl Server {
             References::METHOD => parse(req).map(|p: ReferenceParams| json(self.references(p))),
             DocumentSymbolRequest::METHOD => parse(req).map(|p: DocumentSymbolParams| json(self.symbols(p))),
             CompletionRequest::METHOD => parse(req).map(|p: CompletionParams| json(self.completion(p))),
+            SignatureHelpRequest::METHOD => parse(req).map(|p: SignatureHelpParams| json(self.signature_help(p))),
+            InlayHintRequest::METHOD => parse(req).map(|p: InlayHintParams| json(self.inlay_hints(p))),
+            CodeActionRequest::METHOD => parse(req).map(|p: CodeActionParams| json(self.code_actions(p))),
+            CodeLensRequest::METHOD => parse(req).map(|p: CodeLensParams| json(self.code_lenses(p))),
+            ExecuteCommand::METHOD => parse(req).map(|p: ExecuteCommandParams| json(self.execute_command(p))),
             _ => {
                 self.respond_err(id, lsp_server::ErrorCode::MethodNotFound as i32, "unsupported request");
                 return;
@@ -182,6 +269,17 @@ impl Server {
     /// The file whose build reaches `path`: the nearest `.fl` file with a
     /// `build` entry that loads it, or `path` itself.
     fn root_for(&self, path: &Path) -> PathBuf {
+        if let Some((generation, root)) = self.roots.borrow().get(path)
+            && *generation == self.generation
+        {
+            return root.clone();
+        }
+        let root = self.find_root(path);
+        self.roots.borrow_mut().insert(path.to_owned(), (self.generation, root.clone()));
+        root
+    }
+
+    fn find_root(&self, path: &Path) -> PathBuf {
         if has_build(&self.text_of(path)) {
             return path.to_owned();
         }
@@ -214,15 +312,25 @@ impl Server {
         self.docs.get(path).cloned().or_else(|| std::fs::read_to_string(path).ok()).unwrap_or_default()
     }
 
-    fn analyze(&self, root: &Path, replace: Option<(&Path, String)>) -> Analysis {
+    /// Analyze `root` with open documents overlaid; without `replace` the
+    /// result is cached until the next document change.
+    fn analyze(&self, root: &Path, replace: Option<(&Path, String)>) -> Rc<Analysis> {
         let mut overlays = self.docs.clone();
-        if let Some((p, text)) = replace {
-            overlays.insert(p.to_owned(), text);
-        }
-        flang::analyze(root, overlays, self.std_path.clone())
+        let Some((p, text)) = replace else {
+            if let Some((generation, a)) = self.analyses.borrow().get(root)
+                && *generation == self.generation
+            {
+                return a.clone();
+            }
+            let a = Rc::new(flang::analyze(root, overlays, self.std_path.clone()));
+            self.analyses.borrow_mut().insert(root.to_owned(), (self.generation, a.clone()));
+            return a;
+        };
+        overlays.insert(p.to_owned(), text);
+        Rc::new(flang::analyze(root, overlays, self.std_path.clone()))
     }
 
-    fn analyze_doc(&self, path: &Path) -> Analysis {
+    fn analyze_doc(&self, path: &Path) -> Rc<Analysis> {
         self.analyze(&self.root_for(path), None)
     }
 
@@ -234,6 +342,28 @@ impl Server {
         for d in &analysis.diags {
             for (file, diag) in to_lsp(d, sources, &root, self.std_path.as_deref()) {
                 by_file.entry(file).or_default().push(diag);
+            }
+        }
+        for line in &analysis.compiler.lines {
+            let blocks = block_count(&line.ops) + 1;
+            if blocks <= LONG_LINE {
+                continue;
+            }
+            for src in &line.sources {
+                let Some(path) = sources.get(src.file).path.clone() else { continue };
+                if Some(path.as_path()) == self.std_path.as_deref() {
+                    continue;
+                }
+                by_file.entry(path).or_default().push(Diagnostic {
+                    range: span_range(sources, name_span(sources, *src)),
+                    severity: Some(DiagnosticSeverity::WARNING),
+                    source: Some("flang".into()),
+                    message: format!(
+                        "`{}` compiles to {blocks} blocks; check that it fits your plot's code area (or split it into functions)",
+                        line.name
+                    ),
+                    ..Default::default()
+                });
             }
         }
         let mut files: HashSet<PathBuf> = by_file.keys().cloned().collect();
@@ -251,7 +381,7 @@ impl Server {
 
     // ---- requests ----------------------------------------------------------
 
-    fn locate(&self, pos: &TextDocumentPositionParams) -> Option<(PathBuf, Analysis, FileId, u32)> {
+    fn locate(&self, pos: &TextDocumentPositionParams) -> Option<(PathBuf, Rc<Analysis>, FileId, u32)> {
         let path = canonical(&pos.text_document.uri)?;
         let analysis = self.analyze_doc(&path);
         let file = file_id(&analysis.compiler.sources, &path)?;
@@ -261,6 +391,17 @@ impl Server {
     }
 
     fn hover(&self, pos: TextDocumentPositionParams) -> Option<Hover> {
+        if let Some(path) = canonical(&pos.text_document.uri) {
+            let text = self.text_of(&path);
+            let offset = position_to_offset(&text, pos.position);
+            if let Some((docs, lo, hi)) = dfir::hover(&text, offset) {
+                let range = Range::new(offset_to_position(&text, lo), offset_to_position(&text, hi));
+                return Some(Hover {
+                    contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value: docs }),
+                    range: Some(range),
+                });
+            }
+        }
         let (_, a, file, offset) = self.locate(&pos)?;
         let c = &a.compiler;
         let inside = |s: &Span| s.file == file && s.lo <= offset && offset <= s.hi;
@@ -349,6 +490,9 @@ impl Server {
         let path = canonical(&pos.text_document.uri)?;
         let text = self.text_of(&path);
         let offset = position_to_offset(&text, pos.position);
+        if let Some(items) = dfir::complete(&text, offset) {
+            return Some(CompletionResponse::Array(items));
+        }
         let start = text[..offset].rfind(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
         let before = text[..start].chars().next_back();
         if before == Some('@') {
@@ -384,8 +528,8 @@ impl Server {
             }
             let a = self.analyze(&root, Some((&path, patched.clone())));
             parsable.get_or_insert(patched);
-            if let Some(list) = a.compiler.completion {
-                for c in &list {
+            if let Some(list) = &a.compiler.completion {
+                for c in list {
                     push(&mut items, completion_item(c, &a.compiler.sources), '0');
                 }
                 if !member {
@@ -439,6 +583,195 @@ impl Server {
         }
         Some(CompletionResponse::Array(items))
     }
+}
+
+impl Server {
+    fn signature_help(&self, p: SignatureHelpParams) -> Option<SignatureHelp> {
+        let pos = &p.text_document_position_params;
+        let path = canonical(&pos.text_document.uri)?;
+        let text = self.text_of(&path);
+        let offset = position_to_offset(&text, pos.position);
+        let call = signature::call_at(&text, offset)?;
+        let root = self.root_for(&path);
+        // While a call is being typed the file often does not parse (no `;`
+        // yet, or no `)`): try finishing the line until it does.
+        let eol = offset + text[offset..].find('\n').unwrap_or(text.len() - offset);
+        let (head, line_rest, tail) = (&text[..offset], &text[offset..eol], &text[eol..]);
+        let mut attempts: Vec<Option<String>> = vec![None];
+        attempts.push(Some(format!("{head}{line_rest};{tail}")));
+        for close in [")", ");", ") }", ");}"] {
+            attempts.push(Some(format!("{head}{close}{line_rest}{tail}")));
+            attempts.push(Some(format!("{head}{close}{tail}")));
+        }
+        for attempt in attempts {
+            let a = match attempt {
+                None => self.analyze(&root, None),
+                Some(patched) => {
+                    if flang::parser::parse_file(FileId(0), &patched).is_err() {
+                        continue;
+                    }
+                    self.analyze(&root, Some((&path, patched)))
+                }
+            };
+            let Some(file) = file_id(&a.compiler.sources, &path) else { continue };
+            let def = a.compiler.refs.iter().find(|(u, _)| u.file == file && u.lo as usize == call.callee_lo).map(|(_, d)| *d);
+            if let Some(def) = def {
+                let dtext = &a.compiler.sources.get(def.file).text;
+                return signature::build(dtext, def.lo as usize, &doc_comment(dtext, def), call.method, call.active);
+            }
+        }
+        None
+    }
+
+    fn inlay_hints(&self, p: InlayHintParams) -> Option<Vec<InlayHint>> {
+        let path = canonical(&p.text_document.uri)?;
+        let a = self.analyze_doc(&path);
+        let c = &a.compiler;
+        let file = file_id(&c.sources, &path)?;
+        let text = &c.sources.get(file).text;
+        let (lo, hi) = (position_to_offset(text, p.range.start) as u32, position_to_offset(text, p.range.end) as u32);
+        // A `let` in a generic or inline function can have a different type
+        // per specialization; only show agreed types.
+        let mut by_span: HashMap<Span, Option<&str>> = HashMap::new();
+        for (span, ty) in &c.let_types {
+            if span.file != file || span.hi < lo || span.lo > hi {
+                continue;
+            }
+            by_span
+                .entry(*span)
+                .and_modify(|t| {
+                    if *t != Some(ty.as_str()) {
+                        *t = None;
+                    }
+                })
+                .or_insert(Some(ty.as_str()));
+        }
+        let mut hints: Vec<InlayHint> = by_span
+            .into_iter()
+            .filter_map(|(span, ty)| {
+                Some(InlayHint {
+                    position: offset_to_position(text, span.hi as usize),
+                    label: InlayHintLabel::String(format!(": {}", ty?)),
+                    kind: Some(InlayHintKind::TYPE),
+                    text_edits: None,
+                    tooltip: None,
+                    padding_left: None,
+                    padding_right: None,
+                    data: None,
+                })
+            })
+            .collect();
+        hints.sort_by_key(|h| (h.position.line, h.position.character));
+        Some(hints)
+    }
+
+    fn code_actions(&self, p: CodeActionParams) -> Option<CodeActionResponse> {
+        let path = canonical(&p.text_document.uri)?;
+        let a = self.analyze_doc(&path);
+        let c = &a.compiler;
+        let file = file_id(&c.sources, &path)?;
+        let text = &c.sources.get(file).text;
+        let (lo, hi) = (position_to_offset(text, p.range.start) as u32, position_to_offset(text, p.range.end) as u32);
+        let mut actions = Vec::new();
+        for d in &a.diags {
+            let Some(span) = d.span else { continue };
+            if span.file != file || span.hi < lo || span.lo > hi {
+                continue;
+            }
+            for fix in d.fixes.iter().filter(|f| f.span.file == file) {
+                let edit = TextEdit { range: span_range(&c.sources, fix.span), new_text: fix.replacement.clone() };
+                actions.push(CodeActionOrCommand::CodeAction(CodeAction {
+                    title: fix.title.clone(),
+                    kind: Some(CodeActionKind::QUICKFIX),
+                    diagnostics: None,
+                    edit: Some(WorkspaceEdit {
+                        changes: Some(HashMap::from([(p.text_document.uri.clone(), vec![edit])])),
+                        ..Default::default()
+                    }),
+                    is_preferred: Some(d.fixes.len() == 1),
+                    ..Default::default()
+                }));
+            }
+        }
+        Some(actions)
+    }
+
+    /// "event Join · 6 blocks" above each declaration that produces a code line.
+    fn code_lenses(&self, p: CodeLensParams) -> Option<Vec<CodeLens>> {
+        let path = canonical(&p.text_document.uri)?;
+        let a = self.analyze_doc(&path);
+        let c = &a.compiler;
+        let file = file_id(&c.sources, &path)?;
+        let mut lenses = Vec::new();
+        for line in &c.lines {
+            let blocks = block_count(&line.ops) + 1;
+            let kind = match line.kind {
+                LineKind::Event => "event",
+                LineKind::Function => "function",
+            };
+            let warn = if blocks > LONG_LINE { "⚠ " } else { "" };
+            for src in line.sources.iter().filter(|s| s.file == file) {
+                let range = span_range(&c.sources, name_span(&c.sources, *src));
+                lenses.push(CodeLens {
+                    range,
+                    command: Some(Command {
+                        title: format!("{warn}{kind} {} · {blocks} blocks", line.name),
+                        command: SHOW_DF_CODE.into(),
+                        arguments: Some(vec![json(p.text_document.uri.as_str()), json(&line.name), json(kind)]),
+                    }),
+                    data: None,
+                });
+            }
+        }
+        Some(lenses)
+    }
+
+    fn execute_command(&self, p: ExecuteCommandParams) -> Option<serde_json::Value> {
+        if p.command != SHOW_DF_CODE {
+            return Some(serde_json::Value::Null);
+        }
+        let [uri, name, kind] = p.arguments.as_slice() else { return None };
+        let (uri, name, kind) = (uri.as_str()?, name.as_str()?, kind.as_str()?);
+        let path = canonical(&uri.parse().ok()?)?;
+        let a = self.analyze_doc(&path);
+        let line = a.compiler.lines.iter().find(|l| {
+            l.name == name && matches!((l.kind, kind), (LineKind::Event, "event") | (LineKind::Function, "function"))
+        })?;
+        let blocks = block_count(&line.ops) + 1;
+        let body = format!(
+            "// DiamondFire code generated by flang for {kind} `{name}` in {} ({blocks} blocks).\n// Read-only view; it is regenerated each time you open it.\n\n{}",
+            path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
+            pretty(line)
+        );
+        let dir = cache_dir().join("view").join(format!("{:x}", fxhash(&path.to_string_lossy())));
+        std::fs::create_dir_all(&dir).ok()?;
+        let safe: String = name.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect();
+        let file = dir.join(format!("{kind}-{safe}.df.txt"));
+        std::fs::write(&file, body).ok()?;
+        let n = self.next_request.get() + 1;
+        self.next_request.set(n);
+        let params = ShowDocumentParams { uri: path_to_uri(&file), external: Some(false), take_focus: Some(true), selection: None };
+        let req = Request::new(RequestId::from(format!("flang-{n}")), ShowDocument::METHOD.into(), params);
+        let _ = self.conn.sender.send(Message::Request(req));
+        Some(serde_json::Value::Null)
+    }
+}
+
+/// The first line of a declaration, up to its `{` or `=`, for lenses and warnings.
+fn name_span(sources: &SourceMap, s: Span) -> Span {
+    let text = &sources.get(s.file).text;
+    let rest = &text[s.lo as usize..s.hi.max(s.lo) as usize];
+    let end = rest.find(['\n', '{']).unwrap_or(rest.len());
+    let end = rest[..end].trim_end().len();
+    Span { hi: s.lo + end as u32, ..s }
+}
+
+fn cache_dir() -> PathBuf {
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("flang")
 }
 
 fn keywords(items: &mut Vec<CompletionItem>, push: &mut impl FnMut(&mut Vec<CompletionItem>, CompletionItem, char)) {
@@ -596,11 +929,7 @@ fn has_build(text: &str) -> bool {
 
 /// Write the bundled standard library to the cache so "go to definition" can open it.
 fn write_std() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir);
-    let dir = base.join("flang").join(format!("std-{:x}", fxhash(flang::sema::DF_STDLIB)));
+    let dir = cache_dir().join(format!("std-{:x}", fxhash(flang::sema::DF_STDLIB)));
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join("df.fl");
     if std::fs::read_to_string(&path).ok().as_deref() != Some(flang::sema::DF_STDLIB) {

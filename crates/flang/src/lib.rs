@@ -53,6 +53,7 @@ pub fn analyze(root: &Path, overlays: HashMap<PathBuf, String>, std_path: Option
     let mut compiler = Compiler::new();
     compiler.overlays = overlays;
     compiler.std_path = std_path;
+    compiler.recover = true;
     let mut diags = Vec::new();
     let root_ty = match compiler.load_path(root) {
         Ok(ty) => ty,
@@ -69,10 +70,14 @@ pub fn analyze(root: &Path, overlays: HashMap<PathBuf, String>, std_path: Option
     }
     if compiler.completion.is_none() {
         let std_file = compiler.sources.files.iter().position(|f| f.name == "std/df.fl").map(|i| source::FileId(i as u32));
+        // Checking unreached functions lowers them; those lines are not part of the build.
+        let built = compiler.lines.len();
         diags.extend(compiler.check_unreached(std_file));
+        compiler.lines.truncate(built);
     }
-    diags.extend(compiler.warnings.drain(..));
+    diags.append(&mut compiler.recovered);
+    diags.append(&mut compiler.warnings);
     let mut seen = std::collections::HashSet::new();
-    diags.retain(|d| d.message != "completion" && seen.insert((d.message.clone(), d.span)));
+    diags.retain(|d| d.message != "completion" && d.message != sema::POISON && seen.insert((d.message.clone(), d.span)));
     Analysis { compiler, diags }
 }

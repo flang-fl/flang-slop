@@ -161,6 +161,92 @@ impl Dump {
         self.raw["sounds"].as_array().is_some_and(|s| s.iter().any(|s| s["soundId"] == path))
     }
 
+    /// Block identifiers that have actions, sorted.
+    pub fn blocks(&self) -> Vec<&str> {
+        let mut blocks: Vec<&str> = self.by_block.keys().map(String::as_str).collect();
+        blocks.sort();
+        blocks
+    }
+
+    /// Non-legacy actions of a block, one per sign name.
+    pub fn actions_of(&self, block: &str) -> Vec<&ActionSpec> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out: Vec<&ActionSpec> = self
+            .by_block
+            .get(block)
+            .into_iter()
+            .flatten()
+            .map(|&i| &self.actions[i])
+            .filter(|a| !a.legacy && seen.insert(a.name.trim()))
+            .collect();
+        out.sort_by(|a, b| a.name.trim().cmp(b.name.trim()));
+        out
+    }
+
+    /// Markdown documentation for an action (or, for `game_value`, a game
+    /// value), from the dump's item descriptions.
+    pub fn describe(&self, block: &str, name: &str) -> Option<String> {
+        let wanted = name.trim_matches(' ');
+        let lines = |v: &Value| -> String {
+            v.as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")
+        };
+        if block == "game_value" {
+            let g = self.raw["gameValues"].as_array()?.iter().find(|g| g["icon"]["name"].as_str().map(|n| n.trim()) == Some(wanted))?;
+            let icon = &g["icon"];
+            let mut out = format!("**{}** (game value)\n\n{}", wanted, lines(&icon["description"]));
+            out.push_str(&format!("\n\nReturns `{}`", icon["returnType"].as_str().unwrap_or("?")));
+            let ret = lines(&icon["returnDescription"]);
+            if !ret.is_empty() {
+                out.push_str(&format!(": {ret}"));
+            }
+            return Some(out);
+        }
+        let spec = self.action(block, name)?;
+        let block_name = self.raw["codeblocks"].as_array()?.iter().find(|b| b["identifier"] == block)?["name"].as_str()?.to_owned();
+        let raw = self.raw["actions"]
+            .as_array()?
+            .iter()
+            .find(|a| a["codeblockName"] == block_name.as_str() && a["name"] == spec.name.as_str())?;
+        let icon = &raw["icon"];
+        let mut out = format!("**{}** ({})\n\n{}", icon["name"].as_str().unwrap_or(wanted), block_name, lines(&icon["description"]));
+        let args: Vec<String> = icon["arguments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|a| match a.get("type").and_then(Value::as_str) {
+                None => "- *or*".to_owned(),
+                Some(ty) => {
+                    let mut flags = Vec::new();
+                    if a["plural"].as_bool() == Some(true) {
+                        flags.push("plural");
+                    }
+                    if a["optional"].as_bool() == Some(true) {
+                        flags.push("optional");
+                    }
+                    let flags = if flags.is_empty() { String::new() } else { format!(" ({})", flags.join(", ")) };
+                    format!("- `{ty}`{flags}: {}", lines(&a["description"]))
+                }
+            })
+            .collect();
+        if !args.is_empty() {
+            out.push_str("\n\nArguments:\n");
+            out.push_str(&args.join("\n"));
+        }
+        if !spec.tags.is_empty() {
+            out.push_str("\n\nTags:\n");
+            for t in &spec.tags {
+                out.push_str(&format!("- `{}`: {} (default `{}`)\n", t.name, t.options.iter().map(|o| format!("`{o}`")).collect::<Vec<_>>().join(", "), t.default));
+            }
+        }
+        for info in icon["additionalInfo"].as_array().into_iter().flatten() {
+            out.push_str(&format!("\n\n{}", lines(info)));
+        }
+        if let Some(r) = &spec.replacement {
+            out.push_str(&format!("\n\nLegacy: DiamondFire suggests `{r}` instead."));
+        }
+        Some(out)
+    }
+
     pub fn closest_action(&self, block: &str, name: &str) -> Option<String> {
         let names = self.by_block.get(block)?;
         names

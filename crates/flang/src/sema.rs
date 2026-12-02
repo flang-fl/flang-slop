@@ -81,6 +81,28 @@ impl Cx {
     fn rt(ret: RetKind) -> Cx {
         Cx { comp: false, ret, ..Cx::comp() }
     }
+    fn mark(&self) -> CxMark {
+        CxMark {
+            ops: self.ops.len(),
+            loop_depth: self.loop_depth,
+            rt_depth: self.rt_depth,
+            ret: self.ret,
+            ret_ty: self.ret_ty,
+            inline_depth: self.inline_depth,
+        }
+    }
+    /// Drop blocks opened by a failed statement and restore its context.
+    fn reset(&mut self, m: CxMark) {
+        self.ops.truncate(m.ops.max(1));
+        while self.ops.len() < m.ops {
+            self.ops.push(Vec::new());
+        }
+        self.loop_depth = m.loop_depth;
+        self.rt_depth = m.rt_depth;
+        self.ret = m.ret;
+        self.ret_ty = m.ret_ty;
+        self.inline_depth = m.inline_depth;
+    }
     fn emit(&mut self, op: Op) {
         self.ops.last_mut().unwrap().push(op);
     }
@@ -149,6 +171,34 @@ pub struct Compiler {
     pub hovers: Vec<(Span, String)>,
     /// Set when analysis reached the completion sentinel.
     pub completion: Option<Vec<Completion>>,
+    /// Keep going after an error in a statement of a user file, collecting
+    /// it in `recovered` (editor analysis).
+    pub recover: bool,
+    pub recovered: Vec<Diag>,
+    /// Types of `let` bindings written without a type, for inlay hints.
+    pub let_types: Vec<(Span, String)>,
+    std_file: Option<crate::source::FileId>,
+}
+
+/// Message of the error a poisoned name produces; never shown.
+pub(crate) const POISON: &str = "\u{0}poison";
+
+fn poison() -> Val {
+    Val::Builtin("poison", Box::new(Val::Unit))
+}
+
+fn is_poison(v: &Val) -> bool {
+    matches!(v, Val::Builtin("poison", _))
+}
+
+/// Saved evaluation state to roll back to after a recovered error.
+struct CxMark {
+    ops: usize,
+    loop_depth: usize,
+    rt_depth: usize,
+    ret: RetKind,
+    ret_ty: Ty,
+    inline_depth: usize,
 }
 
 /// Identifier the language server inserts at the cursor to request completions.
@@ -208,6 +258,10 @@ impl Compiler {
             refs: Vec::new(),
             hovers: Vec::new(),
             completion: None,
+            recover: false,
+            recovered: Vec::new(),
+            let_types: Vec::new(),
+            std_file: None,
         };
         c.unions.push(UnionInfo {
             name: "BuildContext".into(),
@@ -287,6 +341,7 @@ impl Compiler {
             if let Some(ty) = self.files.get(&key) {
                 return Ok(Val::Type(*ty));
             }
+            self.std_file = Some(crate::source::FileId(self.sources.files.len() as u32));
             let ty = self.load_text("std/df.fl".into(), self.std_path.clone(), DF_STDLIB.into())?;
             if let Ty::Struct(sid) = ty {
                 self.structs[sid as usize].name = "df".into();
@@ -430,6 +485,11 @@ impl Compiler {
                 if let Some(def) = e.0.spans.borrow().get(name) {
                     self.refs.push((span, *def));
                 }
+                if let Binding::Val(v) = &b
+                    && is_poison(v)
+                {
+                    return err(span, POISON);
+                }
                 return Ok(match b {
                     Binding::Val(v) | Binding::CompMut { val: v, .. } => v,
                     Binding::RtMut { val, .. } => mark_volatile(val),
@@ -442,7 +502,25 @@ impl Compiler {
                 }
             cur = e.0.parent.clone();
         }
-        err(span, format!("unknown name `{name}`"))
+        let mut names: Vec<String> = Vec::new();
+        let mut cur = Some(env.clone());
+        while let Some(e) = cur {
+            names.extend(e.0.vars.borrow().keys().filter(|k| !k.starts_with('~')).cloned());
+            if let Some(sid) = e.0.ns {
+                names.extend(self.structs[sid as usize].decls.keys().cloned());
+            }
+            cur = e.0.parent.clone();
+        }
+        let best = names
+            .iter()
+            .filter(|n| crate::df::dump::edit_distance(n, name) <= 2.min(name.len().saturating_sub(1)))
+            .min_by_key(|n| crate::df::dump::edit_distance(n, name))
+            .cloned();
+        let mut d = Diag::error(span, format!("unknown name `{name}`{}", best.as_ref().map(|b| format!(" (did you mean `{b}`?)")).unwrap_or_default()));
+        if let Some(b) = best {
+            d = d.fix(format!("Change to `{b}`"), span, b);
+        }
+        Err(Ctrl::Err(d))
     }
 
     fn struct_decl(&mut self, sid: u32, name: &str, span: Span) -> R<Val> {
@@ -453,13 +531,17 @@ impl Compiler {
             let info = &self.structs[sid as usize];
             let mut names: Vec<_> = info.decls.keys().cloned().chain(info.fields.iter().map(|f| f.0.clone())).collect();
             names.sort();
-            let hint = names
+            let best = names
                 .iter()
                 .min_by_key(|n| crate::df::dump::edit_distance(n, name))
                 .filter(|n| crate::df::dump::edit_distance(n, name) <= 2)
-                .map(|n| format!(" (did you mean `{n}`?)"))
-                .unwrap_or_default();
-            return err(span, format!("`{}` has no member `{name}`{hint}", info.name));
+                .cloned();
+            let hint = best.as_ref().map(|n| format!(" (did you mean `{n}`?)")).unwrap_or_default();
+            let mut d = Diag::error(span, format!("`{}` has no member `{name}`{hint}", info.name));
+            if let Some(b) = best {
+                d = d.fix(format!("Change to `{b}`"), span, b);
+            }
+            return Err(Ctrl::Err(d));
         };
         if !self.in_progress.insert((sid, name.to_owned())) {
             return err(span, format!("`{name}` depends on its own value"));
@@ -928,15 +1010,58 @@ impl Compiler {
 
     fn block(&mut self, b: &Block, env: &Env, cx: &mut Cx, want: Option<Ty>) -> R<Val> {
         let env = env.child();
+        let recover = self.recover && !cx.comp && Some(b.span.file) != self.std_file;
         for stmt in &b.stmts {
-            let v = self.stmt(stmt, &env, cx)?;
+            let mark = cx.mark();
+            let v = match self.stmt(stmt, &env, cx) {
+                Err(Ctrl::Err(d)) if recover && self.completion.is_none() => {
+                    cx.reset(mark);
+                    self.record(d);
+                    if let Stmt::Let { name, .. } = stmt {
+                        env.define(&name.name, Binding::Val(poison()));
+                    }
+                    continue;
+                }
+                other => other?,
+            };
             if matches!(v, Val::Never) && !cx.comp {
                 return Ok(Val::Never);
             }
         }
         match &b.tail {
-            Some(tail) => self.expr(tail, &env, cx, want),
+            Some(tail) => {
+                let mark = cx.mark();
+                let result = self.expr(tail, &env, cx, want).and_then(|v| {
+                    // A unit block ending in a value: report it like the same
+                    // statement with `;` would be.
+                    let t = self.ty_of(&v);
+                    if want == Some(Ty::Unit) && !cx.comp && v.is_runtime() && !matches!(t, Ty::Unit | Ty::Never) {
+                        let text = &self.sources.get(tail.span.file).text[tail.span.lo as usize..tail.span.hi as usize];
+                        return Err(Ctrl::Err(
+                            Diag::error(tail.span, format!("unused value of type `{}`", self.ty_name(t)))
+                                .note("discard it explicitly with `_ = ...;` (Question 009)")
+                                .fix("Discard the value with `_ = ...;`", tail.span, format!("_ = {text};")),
+                        ));
+                    }
+                    Ok(v)
+                });
+                match result {
+                    // Never fits any expected type, so the error does not cascade.
+                    Err(Ctrl::Err(d)) if recover && self.completion.is_none() => {
+                        cx.reset(mark);
+                        self.record(d);
+                        Ok(Val::Never)
+                    }
+                    other => other,
+                }
+            }
             None => Ok(Val::Unit),
+        }
+    }
+
+    fn record(&mut self, d: Diag) {
+        if d.message != POISON && d.message != "completion" {
+            self.recovered.push(d);
         }
     }
 
@@ -961,6 +1086,11 @@ impl Compiler {
                     Some(t) => self.coerce(v, t, value.span)?,
                     None => v,
                 };
+                if ty.is_none() && name.name != "_" {
+                    let t = self.ty_of(&v);
+                    let text = self.ty_name(t);
+                    self.let_types.push((name.span, text));
+                }
                 if *comp {
                     if v.is_runtime() {
                         return err(value.span, "a `comp` binding needs a value known at compile time");
@@ -984,11 +1114,12 @@ impl Compiler {
                 let v = self.expr(e, env, cx, None)?;
                 let t = self.ty_of(&v);
                 if !matches!(t, Ty::Unit | Ty::Never) {
-                    return err(e.span, format!("unused value of type `{}`", self.ty_name(t)))
-                        .map_err(|c| match c {
-                            Ctrl::Err(d) => Ctrl::Err(d.note("discard it explicitly with `_ = ...;` (Question 009)")),
-                            c => c,
-                        });
+                    let at = Span { hi: e.span.lo, ..e.span };
+                    return Err(Ctrl::Err(
+                        Diag::error(e.span, format!("unused value of type `{}`", self.ty_name(t)))
+                            .note("discard it explicitly with `_ = ...;` (Question 009)")
+                            .fix("Discard the value with `_ =`", at, "_ = "),
+                    ));
                 }
                 Ok(if t == Ty::Never { Val::Never } else { Val::Unit })
             }
@@ -1021,6 +1152,11 @@ impl Compiler {
         let Some((scope_env, binding)) = self.find_binding(env, root_name) else {
             return err(root.span, format!("unknown name `{root_name}`"));
         };
+        if let Binding::Val(v) = &binding
+            && is_poison(v)
+        {
+            return err(root.span, POISON);
+        }
         match binding {
             Binding::Val(_) => err(
                 root.span,
@@ -1268,7 +1404,23 @@ impl Compiler {
         if self.ty_of(&rv) == Ty::DfNum && is_num_literal(l) && matches!(lt, Ty::I32 | Ty::F64) {
             lv = self.expr(l, env, cx, Some(Ty::DfNum))?;
         }
-        self.binary_vals(op, lv, rv, cx, span)
+        let (lt, rt) = (self.ty_of(&lv), self.ty_of(&rv));
+        self.binary_vals(op, lv, rv, cx, span).map_err(|c| match c {
+            // Offer `@num(...)` around the ordinary number (Question 036).
+            Ctrl::Err(mut d) if d.message.starts_with("mismatched operand types") => {
+                let side = match (lt, rt) {
+                    (Ty::DfNum, Ty::I32 | Ty::F64) => Some(r),
+                    (Ty::I32 | Ty::F64, Ty::DfNum) => Some(l),
+                    _ => None,
+                };
+                if let Some(e) = side {
+                    let text = &self.sources.get(e.span.file).text[e.span.lo as usize..e.span.hi as usize];
+                    d = d.fix("Convert with `@num(...)`", e.span, format!("@num({text})"));
+                }
+                Ctrl::Err(d)
+            }
+            c => c,
+        })
     }
 
     fn binary_vals(&mut self, op: BinOp, lv: Val, rv: Val, cx: &mut Cx, span: Span) -> R<Val> {
@@ -2285,8 +2437,13 @@ impl Compiler {
             return err(d.block.span, format!("unknown DiamondFire block `{block}`"));
         }
         let Some(spec) = dump.action(block, &d.action) else {
-            let hint = dump.closest_action(block, &d.action).map(|s| format!(" (did you mean `{s}`?)")).unwrap_or_default();
-            return err(span, format!("`{block}` has no action `{}`{hint}", d.action));
+            let best = dump.closest_action(block, &d.action);
+            let hint = best.as_ref().map(|s| format!(" (did you mean `{s}`?)")).unwrap_or_default();
+            let mut diag = Diag::error(d.action_span, format!("`{block}` has no action `{}`{hint}", d.action));
+            if let Some(b) = best {
+                diag = diag.fix(format!("Change to `{b}`"), d.action_span, format!("\"{b}\""));
+            }
+            return Err(Ctrl::Err(diag));
         };
         if spec.legacy {
             let mut w = Diag::warning(span, format!("`{block} {}` is a legacy action", d.action));
@@ -2517,6 +2674,7 @@ impl Compiler {
         let handlers: Vec<_> = self.handlers.values().map(|h| (h.block.clone(), h.event.clone(), h.funcs.clone())).collect();
         for (block, event, funcs) in handlers {
             let mut cx = Cx::rt(RetKind::EventRoot);
+            let sources: Vec<Span> = funcs.iter().map(|(f, _)| f.decl.span).collect();
             for (f, ty) in funcs {
                 let fenv = f.env.child();
                 fenv.define_at(&f.decl.params[0].name.name, Binding::Val(Val::Struct(ty, Rc::new(Vec::new()))), f.decl.params[0].name.span);
@@ -2535,6 +2693,7 @@ impl Compiler {
                 header: Action::new(&block, &event).default_tags(),
                 ops,
                 default_is_player: block == "event",
+                sources,
             });
         }
         while let Some(key) = self.queue.pop_front() {
@@ -2595,6 +2754,7 @@ impl Compiler {
             header: Action { data: Some(spec.name.clone()), ..Action::new("func", "").with_args(header) },
             ops,
             default_is_player: false,
+            sources: vec![decl.span],
         });
         Ok(())
     }

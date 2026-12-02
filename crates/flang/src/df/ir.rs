@@ -240,6 +240,8 @@ pub struct Line {
     /// The event's default target is a player, so selecting the default
     /// player's UUID can be elided.
     pub default_is_player: bool,
+    /// Names of the source declarations this line was generated from.
+    pub sources: Vec<crate::source::Span>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

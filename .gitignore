@@ -5,3 +5,6 @@
 /editors/intellij/.gradle/
 /editors/intellij/.intellijPlatform/
 /editors/intellij/.kotlin/
+/plot-tests/*.df.json
+/mod/build/
+/mod/.gradle/
