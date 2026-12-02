@@ -1,0 +1,2670 @@
+//! Staged semantic analysis.
+//!
+//! One evaluator type-checks expressions, runs compile-time code, specializes
+//! functions on compile-time arguments, and lowers runtime code straight into
+//! the DiamondFire IR. Every value is either compile-time-known or a runtime
+//! operand (a DF code item or condition); struct values may mix both, so
+//! zero-sized and compile-time fields disappear from the generated code.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use indexmap::IndexMap;
+use num_bigint::BigInt;
+
+use crate::ast::*;
+use crate::df::dump::{check_args, dump};
+use crate::df::ir::{Action, Item as DfItem, Line, LineKind, Op, Scope as DfScope};
+use crate::parser::parse_file;
+use crate::source::{Diag, SourceMap, Span};
+use crate::types::*;
+
+pub const DF_STDLIB: &str = include_str!("../std/df.fl");
+
+pub enum Ctrl {
+    Err(Diag),
+    Break(Option<Val>),
+    Continue,
+    Return(Val),
+}
+
+impl From<Diag> for Ctrl {
+    fn from(d: Diag) -> Self {
+        Ctrl::Err(d)
+    }
+}
+
+type R<T> = Result<T, Ctrl>;
+
+fn err<T>(span: Span, msg: impl Into<String>) -> R<T> {
+    Err(Ctrl::Err(Diag::error(span, msg)))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RetKind {
+    Comp,
+    EventRoot,
+    Function,
+    Inline,
+}
+
+/// Per-line (or per-compile-time-call) evaluation state.
+struct Cx {
+    comp: bool,
+    ops: Vec<Vec<Op>>,
+    names: HashSet<String>,
+    temp: usize,
+    loop_depth: usize,
+    rt_depth: usize,
+    ret: RetKind,
+    ret_slots: Vec<DfItem>,
+    ret_ty: Ty,
+    inline_depth: usize,
+}
+
+impl Cx {
+    fn comp() -> Cx {
+        Cx {
+            comp: true,
+            ops: vec![Vec::new()],
+            names: HashSet::new(),
+            temp: 0,
+            loop_depth: 0,
+            rt_depth: 0,
+            ret: RetKind::Comp,
+            ret_slots: Vec::new(),
+            ret_ty: Ty::Unit,
+            inline_depth: 0,
+        }
+    }
+    fn rt(ret: RetKind) -> Cx {
+        Cx { comp: false, ret, ..Cx::comp() }
+    }
+    fn emit(&mut self, op: Op) {
+        self.ops.last_mut().unwrap().push(op);
+    }
+    fn action(&mut self, action: Action) {
+        self.emit(Op::Action(action));
+    }
+    fn temp(&mut self) -> String {
+        self.temp += 1;
+        format!("~{}", self.temp)
+    }
+    fn fresh(&mut self, base: &str) -> String {
+        let mut name = base.to_owned();
+        let mut n = 1;
+        while !self.names.insert(name.clone()) {
+            n += 1;
+            name = format!("{base}{n}");
+        }
+        name
+    }
+    fn push(&mut self) {
+        self.ops.push(Vec::new());
+    }
+    fn pop(&mut self) -> Vec<Op> {
+        self.ops.pop().unwrap()
+    }
+}
+
+pub struct Handler {
+    pub block: String,
+    pub event: String,
+    pub funcs: Vec<(Rc<FuncVal>, Ty)>,
+}
+
+#[derive(Clone)]
+struct Spec {
+    name: String,
+    func: Rc<FuncVal>,
+    comp_args: Vec<Option<Val>>,
+    param_tys: Vec<Ty>,
+    ret_ty: Ty,
+}
+
+pub struct Compiler {
+    pub sources: SourceMap,
+    pub structs: Vec<StructInfo>,
+    pub unions: Vec<UnionInfo>,
+    pub lists: Vec<Ty>,
+    files: HashMap<PathBuf, Ty>,
+    prelude: Env,
+    type_memo: HashMap<String, Val>,
+    pub warnings: Vec<Diag>,
+    pub handlers: IndexMap<(String, String), Handler>,
+    specs: IndexMap<String, Spec>,
+    spec_names: HashSet<String>,
+    queue: VecDeque<String>,
+    pub lines: Vec<Line>,
+    in_progress: HashSet<(u32, String)>,
+    build_context: Ty,
+    /// In-memory file contents that replace the disk (editor buffers).
+    pub overlays: HashMap<PathBuf, String>,
+    /// Path to report for the bundled standard library.
+    pub std_path: Option<PathBuf>,
+    /// Name uses and the spans that declared them.
+    pub refs: Vec<(Span, Span)>,
+    /// Types of evaluated expressions, and other hover text.
+    pub hovers: Vec<(Span, String)>,
+    /// Set when analysis reached the completion sentinel.
+    pub completion: Option<Vec<Completion>>,
+}
+
+/// Identifier the language server inserts at the cursor to request completions.
+pub const COMPLETION_SENTINEL: &str = "__flang_complete__";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompletionKind {
+    Field,
+    Method,
+    Function,
+    Type,
+    Value,
+    Variant,
+    Module,
+}
+
+#[derive(Clone, Debug)]
+pub struct Completion {
+    pub label: String,
+    pub kind: CompletionKind,
+    pub detail: String,
+    pub def: Option<Span>,
+}
+
+impl Default for Compiler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Compiler {
+    pub fn new() -> Compiler {
+        let prelude = Env::root();
+        let mut c = Compiler {
+            sources: SourceMap::default(),
+            structs: Vec::new(),
+            unions: Vec::new(),
+            lists: Vec::new(),
+            files: HashMap::new(),
+            prelude: prelude.clone(),
+            type_memo: HashMap::new(),
+            warnings: Vec::new(),
+            handlers: IndexMap::new(),
+            specs: IndexMap::new(),
+            spec_names: HashSet::new(),
+            queue: VecDeque::new(),
+            lines: Vec::new(),
+            in_progress: HashSet::new(),
+            build_context: Ty::Unit,
+            overlays: HashMap::new(),
+            std_path: None,
+            refs: Vec::new(),
+            hovers: Vec::new(),
+            completion: None,
+        };
+        c.unions.push(UnionInfo {
+            name: "BuildContext".into(),
+            named: true,
+            variants: vec![("DiamondFire".into(), Some(Ty::DfTarget)), ("Native".into(), Some(Ty::NativeTarget))],
+        });
+        c.build_context = Ty::Union(0);
+        let types = [
+            ("i32", Ty::I32),
+            ("f64", Ty::F64),
+            ("bool", Ty::Bool),
+            ("str", Ty::Str),
+            ("type", Ty::Type),
+            ("DfNum", Ty::DfNum),
+            ("DfString", Ty::DfString),
+            ("DfStyled", Ty::DfStyled),
+            ("DfLocation", Ty::DfLocation),
+            ("DfVector", Ty::DfVector),
+            ("DfSound", Ty::DfSound),
+            ("DfItem", Ty::DfItem),
+            ("BuildContext", Ty::Union(0)),
+            ("DfTarget", Ty::DfTarget),
+        ];
+        for (name, ty) in types {
+            prelude.define(name, Binding::Val(Val::Type(ty)));
+        }
+        prelude.define("DfList", Binding::Val(Val::Builtin("DfList", Box::new(Val::Unit))));
+        c
+    }
+
+    // ---- files -------------------------------------------------------------
+
+    pub fn load_path(&mut self, path: &Path) -> Result<Ty, Diag> {
+        let canonical = path.canonicalize().map_err(|e| Diag::global(format!("cannot read `{}`: {e}", path.display())))?;
+        if let Some(ty) = self.files.get(&canonical) {
+            return Ok(*ty);
+        }
+        let text = match self.overlays.get(&canonical) {
+            Some(text) => text.clone(),
+            None => std::fs::read_to_string(&canonical)
+                .map_err(|e| Diag::global(format!("cannot read `{}`: {e}", path.display())))?,
+        };
+        let ty = self.load_text(path.display().to_string(), Some(canonical.clone()), text)?;
+        self.files.insert(canonical, ty);
+        Ok(ty)
+    }
+
+    pub fn load_text(&mut self, name: String, path: Option<PathBuf>, text: String) -> Result<Ty, Diag> {
+        let file_name = path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned());
+        let file = self.sources.add(name.clone(), path, text);
+        let ast = parse_file(file, &self.sources.get(file).text.clone())?;
+        let sid = self.structs.len() as u32;
+        let mut decls = IndexMap::new();
+        for item in ast.items {
+            let ident = item.name().clone();
+            if decls.contains_key(&ident.name) {
+                return Err(Diag::error(ident.span, format!("`{}` is declared twice in this file", ident.name)));
+            }
+            decls.insert(ident.name, item);
+        }
+        self.structs.push(StructInfo {
+            name: file_name.unwrap_or(name),
+            named: true,
+            fields: Vec::new(),
+            field_spans: Vec::new(),
+            decls,
+            cache: HashMap::new(),
+            env: Some(self.prelude.ns_child(sid)),
+            is_file: true,
+        });
+        Ok(Ty::Struct(sid))
+    }
+
+    fn import(&mut self, path: &str, span: Span) -> R<Val> {
+        if path == "df" {
+            let key = PathBuf::from("<std>/df.fl");
+            if let Some(ty) = self.files.get(&key) {
+                return Ok(Val::Type(*ty));
+            }
+            let ty = self.load_text("std/df.fl".into(), self.std_path.clone(), DF_STDLIB.into())?;
+            if let Ty::Struct(sid) = ty {
+                self.structs[sid as usize].name = "df".into();
+            }
+            self.files.insert(key, ty);
+            return Ok(Val::Type(ty));
+        }
+        let base = self.sources.get(span.file).path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf));
+        let full = base.unwrap_or_default().join(path);
+        Ok(Val::Type(self.load_path(&full).map_err(|d| Diag::error(span, d.message))?))
+    }
+
+    // ---- names -------------------------------------------------------------
+
+    pub fn ty_name(&self, ty: Ty) -> String {
+        match ty {
+            Ty::Unit => "unit".into(),
+            Ty::Never => "never".into(),
+            Ty::Bool => "bool".into(),
+            Ty::I32 => "i32".into(),
+            Ty::F64 => "f64".into(),
+            Ty::Str => "str".into(),
+            Ty::Type => "type".into(),
+            Ty::Fn => "fn".into(),
+            Ty::DfNum => "DfNum".into(),
+            Ty::DfString => "DfString".into(),
+            Ty::DfStyled => "DfStyled".into(),
+            Ty::DfLocation => "DfLocation".into(),
+            Ty::DfVector => "DfVector".into(),
+            Ty::DfSound => "DfSound".into(),
+            Ty::DfItem => "DfItem".into(),
+            Ty::DfList(i) => format!("DfList({})", self.ty_name(self.lists[i as usize])),
+            Ty::Struct(i) => self.structs[i as usize].name.clone(),
+            Ty::Union(i) => self.unions[i as usize].name.clone(),
+            Ty::DfTarget => "DfTarget".into(),
+            Ty::NativeTarget => "NativeTarget".into(),
+        }
+    }
+
+    fn list_ty(&mut self, elem: Ty) -> Ty {
+        if let Some(i) = self.lists.iter().position(|t| *t == elem) {
+            return Ty::DfList(i as u32);
+        }
+        self.lists.push(elem);
+        Ty::DfList(self.lists.len() as u32 - 1)
+    }
+
+    fn ty_of(&self, v: &Val) -> Ty {
+        match v {
+            Val::Unit => Ty::Unit,
+            Val::Never => Ty::Never,
+            Val::Bool(_) => Ty::Bool,
+            Val::Int(_) => Ty::I32,
+            Val::Float(_) => Ty::F64,
+            Val::Str(_) => Ty::Str,
+            Val::Type(_) => Ty::Type,
+            Val::Func(_) | Val::Builtin(..) => Ty::Fn,
+            Val::Struct(t, _) | Val::Union(t, _, _) | Val::Rt(t, _) => *t,
+            Val::DfTarget => Ty::DfTarget,
+            Val::NativeTarget => Ty::NativeTarget,
+        }
+    }
+
+    /// Canonical text for a compile-time value; keys specializations and memos.
+    fn key(&self, v: &Val) -> String {
+        match v {
+            Val::Unit => "()".into(),
+            Val::Never => "!".into(),
+            Val::Bool(b) => b.to_string(),
+            Val::Int(n) => n.to_string(),
+            Val::Float(f) => format!("{f:?}"),
+            Val::Str(s) => format!("{s:?}"),
+            Val::Type(t) => self.ty_name(*t) + &format!("#{t:?}"),
+            Val::Func(f) => format!("fn@{:?}", f.id()),
+            Val::Struct(t, fields) => {
+                format!("{:?}{{{}}}", t, fields.iter().map(|f| self.key(f)).collect::<Vec<_>>().join(","))
+            }
+            Val::Union(t, i, p) => format!("{t:?}.{i}({})", p.as_ref().map(|p| self.key(p)).unwrap_or_default()),
+            Val::Rt(t, Opd::Item { item, .. }) => format!("rt{t:?}:{item:?}"),
+            Val::Rt(t, Opd::Cond(c)) => format!("cond{t:?}:{c:?}"),
+            Val::DfTarget => "DfTarget".into(),
+            Val::NativeTarget => "NativeTarget".into(),
+            Val::Builtin(n, r) => format!("builtin {n} {}", self.key(r)),
+        }
+    }
+
+    fn display(&self, v: &Val) -> String {
+        match v {
+            Val::Str(s) => s.to_string(),
+            Val::Int(n) => n.to_string(),
+            Val::Float(f) => f.to_string(),
+            Val::Bool(b) => b.to_string(),
+            Val::Unit => "()".into(),
+            Val::Type(t) => self.ty_name(*t),
+            Val::Struct(t, fields) => {
+                let Ty::Struct(sid) = t else { unreachable!() };
+                let info = &self.structs[*sid as usize];
+                format!(
+                    "{} {{ {} }}",
+                    info.name,
+                    info.fields.iter().zip(fields.iter()).map(|((n, _), v)| format!("{n} = {}", self.display(v))).collect::<Vec<_>>().join(", ")
+                )
+            }
+            Val::Union(t, i, p) => {
+                let Ty::Union(uid) = t else { unreachable!() };
+                let name = &self.unions[*uid as usize].variants[*i].0;
+                match p {
+                    Some(p) => format!(".{name}({})", self.display(p)),
+                    None => format!(".{name}"),
+                }
+            }
+            Val::Rt(t, Opd::Item { item, .. }) => format!("<{} {}>", self.ty_name(*t), item.display()),
+            Val::Rt(_, Opd::Cond(_)) => "<runtime bool>".into(),
+            Val::Func(f) => format!("fn {}", f.name()),
+            other => self.key(other),
+        }
+    }
+
+    // ---- lookup --------------------------------------------------------------
+
+    fn find_binding(&self, env: &Env, name: &str) -> Option<(Env, Binding)> {
+        let mut cur = Some(env.clone());
+        while let Some(e) = cur {
+            if let Some(b) = e.0.vars.borrow().get(name) {
+                return Some((e.clone(), b.clone()));
+            }
+            cur = e.0.parent.clone();
+        }
+        None
+    }
+
+    fn lookup(&mut self, env: &Env, name: &str, span: Span) -> R<Val> {
+        if name == COMPLETION_SENTINEL {
+            self.complete_scope(env);
+            return err(span, "completion");
+        }
+        let mut cur = Some(env.clone());
+        while let Some(e) = cur {
+            let binding = e.0.vars.borrow().get(name).cloned();
+            if let Some(b) = binding {
+                if let Some(def) = e.0.spans.borrow().get(name) {
+                    self.refs.push((span, *def));
+                }
+                return Ok(match b {
+                    Binding::Val(v) | Binding::CompMut { val: v, .. } => v,
+                    Binding::RtMut { val, .. } => mark_volatile(val),
+                });
+            }
+            if let Some(sid) = e.0.ns
+                && let Some(item) = self.structs[sid as usize].decls.get(name) {
+                    self.refs.push((span, item.name().span));
+                    return self.struct_decl(sid, name, span);
+                }
+            cur = e.0.parent.clone();
+        }
+        err(span, format!("unknown name `{name}`"))
+    }
+
+    fn struct_decl(&mut self, sid: u32, name: &str, span: Span) -> R<Val> {
+        if let Some(v) = self.structs[sid as usize].cache.get(name) {
+            return Ok(v.clone());
+        }
+        let Some(item) = self.structs[sid as usize].decls.get(name).cloned() else {
+            let info = &self.structs[sid as usize];
+            let mut names: Vec<_> = info.decls.keys().cloned().chain(info.fields.iter().map(|f| f.0.clone())).collect();
+            names.sort();
+            let hint = names
+                .iter()
+                .min_by_key(|n| crate::df::dump::edit_distance(n, name))
+                .filter(|n| crate::df::dump::edit_distance(n, name) <= 2)
+                .map(|n| format!(" (did you mean `{n}`?)"))
+                .unwrap_or_default();
+            return err(span, format!("`{}` has no member `{name}`{hint}", info.name));
+        };
+        if !self.in_progress.insert((sid, name.to_owned())) {
+            return err(span, format!("`{name}` depends on its own value"));
+        }
+        let env = self.structs[sid as usize].env.clone().unwrap();
+        let Item::Comp { ty, value, .. } = &item;
+        let mut cx = Cx::comp();
+        let result = (|| -> R<Val> {
+            let want = match ty {
+                Some(t) => Some(self.eval_type(t, &env)?),
+                None => None,
+            };
+            let v = self.expr(value, &env, &mut cx, want)?;
+            match want {
+                Some(t) => self.coerce(v, t, value.span),
+                None => Ok(v),
+            }
+        })();
+        self.in_progress.remove(&(sid, name.to_owned()));
+        let v = result?;
+        self.name_type(&v, name);
+        self.structs[sid as usize].cache.insert(name.to_owned(), v.clone());
+        Ok(v)
+    }
+
+    fn name_type(&mut self, v: &Val, name: &str) {
+        match v {
+            Val::Type(Ty::Struct(sid)) if !self.structs[*sid as usize].named => {
+                self.structs[*sid as usize].name = name.to_owned();
+                self.structs[*sid as usize].named = true;
+            }
+            Val::Type(Ty::Union(uid)) if !self.unions[*uid as usize].named => {
+                self.unions[*uid as usize].name = name.to_owned();
+                self.unions[*uid as usize].named = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn eval_type(&mut self, e: &Expr, env: &Env) -> R<Ty> {
+        let mut cx = Cx::comp();
+        match self.expr(e, env, &mut cx, Some(Ty::Type))? {
+            Val::Type(t) => Ok(t),
+            other => err(e.span, format!("expected a type, found {}", self.ty_name(self.ty_of(&other)))),
+        }
+    }
+
+    // ---- coercion ------------------------------------------------------------
+
+    fn coerce(&mut self, v: Val, ty: Ty, span: Span) -> R<Val> {
+        let have = self.ty_of(&v);
+        if have == Ty::Never {
+            return Ok(v);
+        }
+        if have == ty {
+            if let Val::Int(n) = &v
+                && ty == Ty::I32 && (n < &BigInt::from(i32::MIN) || n > &BigInt::from(i32::MAX)) {
+                    return err(span, format!("{n} does not fit in i32 (Question 038)"));
+                }
+            return Ok(v);
+        }
+        Ok(match (v, ty) {
+            (Val::Str(s), Ty::DfString) => Val::rt(Ty::DfString, DfItem::Txt(s.to_string()), false),
+            (Val::Str(s), Ty::DfStyled) => Val::rt(Ty::DfStyled, DfItem::Comp(s.to_string()), false),
+            (Val::Rt(Ty::DfString, Opd::Item { item: DfItem::Txt(t), volatile }), Ty::DfStyled) => {
+                Val::rt(Ty::DfStyled, DfItem::Comp(t), volatile)
+            }
+            // DiamondFire accepts text values wherever styled text is expected.
+            (Val::Rt(Ty::DfString, Opd::Item { item, volatile }), Ty::DfStyled) => Val::rt(Ty::DfStyled, item, volatile),
+            (v, ty) => {
+                let mut msg = format!("expected `{}`, found `{}`", self.ty_name(ty), self.ty_name(have));
+                if ty == Ty::DfNum && matches!(have, Ty::I32 | Ty::F64) {
+                    msg.push_str("; convert explicitly with `df.num(...)` (Question 036)");
+                }
+                if matches!(ty, Ty::Str) && matches!(have, Ty::DfString) {
+                    msg.push_str("; `str` is compile-time only on DiamondFire, use `DfString`");
+                }
+                let _ = v;
+                return err(span, msg);
+            }
+        })
+    }
+
+    // ---- runtime representation helpers ------------------------------------
+
+    /// The runtime leaf types of `ty`, in declaration order.
+    fn leaf_types(&self, ty: Ty, out: &mut Vec<Ty>) -> Result<(), String> {
+        match ty {
+            Ty::Struct(sid) => {
+                for (_, f) in self.structs[sid as usize].fields.clone() {
+                    self.leaf_types(f, out)?;
+                }
+                Ok(())
+            }
+            Ty::Unit => Ok(()),
+            t if t.df_kind().is_some() => {
+                out.push(t);
+                Ok(())
+            }
+            t => Err(self.ty_name(t)),
+        }
+    }
+
+    fn leaf_types_at(&self, ty: Ty, span: Span) -> R<Vec<Ty>> {
+        let mut out = Vec::new();
+        self.leaf_types(ty, &mut out).map_err(|bad| {
+            let inner = if bad == self.ty_name(ty) { String::new() } else { format!(" (it contains `{bad}`)") };
+            Ctrl::Err(Diag::error(span, format!("`{}` has no DiamondFire runtime representation{inner}", self.ty_name(ty)))
+                .note("use DiamondFire-native types such as DfNum and DfString for runtime values"))
+        })?;
+        Ok(out)
+    }
+
+    /// Rebuild a value of `ty` from runtime leaves.
+    fn rebuild(&self, ty: Ty, leaves: &mut impl Iterator<Item = Val>) -> Val {
+        match ty {
+            Ty::Struct(sid) => {
+                let fields = self.structs[sid as usize].fields.clone();
+                Val::Struct(ty, Rc::new(fields.into_iter().map(|(_, f)| self.rebuild(f, leaves)).collect()))
+            }
+            Ty::Unit => Val::Unit,
+            _ => leaves.next().expect("leaf count"),
+        }
+    }
+
+    /// Fresh line variables for each runtime leaf of `ty`.
+    fn make_vars(&mut self, ty: Ty, base: &str, cx: &mut Cx, span: Span, named: bool) -> R<Val> {
+        let leaves = self.leaf_types_at(ty, span)?;
+        let paths = self.leaf_paths(ty, base);
+        let vals: Vec<Val> = leaves
+            .into_iter()
+            .zip(paths)
+            .map(|(t, path)| {
+                let name = if named { cx.fresh(&path) } else { cx.temp() };
+                Val::rt(t, DfItem::line(name), false)
+            })
+            .collect();
+        Ok(self.rebuild(ty, &mut vals.into_iter()))
+    }
+
+    fn leaf_paths(&self, ty: Ty, base: &str) -> Vec<String> {
+        match ty {
+            Ty::Struct(sid) => self.structs[sid as usize]
+                .fields
+                .clone()
+                .into_iter()
+                .flat_map(|(n, f)| self.leaf_paths(f, &format!("{base}.{n}")))
+                .collect(),
+            Ty::Unit => Vec::new(),
+            _ => vec![base.to_owned()],
+        }
+    }
+
+    /// Flatten a value of type `ty` into code items (materializing conditions).
+    fn flatten(&mut self, v: Val, ty: Ty, out: &mut Vec<DfItem>, cx: &mut Cx, span: Span) -> R<()> {
+        match (v, ty) {
+            (Val::Struct(_, fields), Ty::Struct(sid)) => {
+                let tys = self.structs[sid as usize].fields.clone();
+                for (f, (_, fty)) in fields.iter().zip(tys) {
+                    self.flatten(f.clone(), fty, out, cx, span)?;
+                }
+                Ok(())
+            }
+            (Val::Unit, _) | (Val::Never, _) => Ok(()),
+            (v, t) => {
+                let (item, _, _) = self.item_of(v, cx, span)?;
+                if t.df_kind().is_none() {
+                    return err(span, format!("`{}` has no DiamondFire runtime representation", self.ty_name(t)));
+                }
+                out.push(item);
+                Ok(())
+            }
+        }
+    }
+
+    /// Convert a value into a single code item: (item, kind, is_place).
+    fn item_of(&mut self, v: Val, cx: &mut Cx, span: Span) -> R<(DfItem, &'static str, bool)> {
+        Ok(match v {
+            Val::Int(n) => (DfItem::Num(n.to_string()), "num", false),
+            Val::Float(f) => (DfItem::Num(fmt_num(f)), "num", false),
+            Val::Str(s) => (DfItem::Txt(s.to_string()), "txt", false),
+            Val::Bool(b) => (DfItem::Num(if b { "1" } else { "0" }.into()), "num", false),
+            Val::Rt(t, Opd::Item { item, .. }) => {
+                let place = item.is_var();
+                (item, t.df_kind().unwrap_or("any"), place)
+            }
+            Val::Rt(_, Opd::Cond(c)) => (self.cond_to_var(*c, cx), "num", false),
+            other => {
+                let t = self.ty_of(&other);
+                return err(span, format!("a value of type `{}` cannot be used as a single DiamondFire item", self.ty_name(t)));
+            }
+        })
+    }
+
+    fn cond_to_var(&mut self, cond: Action, cx: &mut Cx) -> DfItem {
+        let t = DfItem::line(cx.temp());
+        cx.action(set_var("=", vec![t.clone(), DfItem::Num("0".into())]));
+        cx.emit(Op::If { cond, then: vec![Op::Action(set_var("=", vec![t.clone(), DfItem::Num("1".into())]))], otherwise: None });
+        t
+    }
+
+    fn to_cond(&mut self, v: Val, _cx: &mut Cx, span: Span) -> R<Action> {
+        match v {
+            Val::Rt(_, Opd::Cond(c)) => Ok(*c),
+            Val::Rt(Ty::Bool, Opd::Item { item, .. }) => {
+                Ok(Action::new("if_var", "=").with_args(vec![item, DfItem::Num("1".into())]))
+            }
+            other => {
+                let t = self.ty_of(&other);
+                err(span, format!("expected a runtime `bool` condition, found `{}`", self.ty_name(t)))
+            }
+        }
+    }
+
+    /// Copy volatile operands so later actions cannot change the value.
+    fn stabilize(&mut self, v: Val, cx: &mut Cx) -> Val {
+        match v {
+            Val::Rt(t, Opd::Item { item, volatile: true }) => {
+                let tmp = DfItem::line(cx.temp());
+                cx.action(set_var("=", vec![tmp.clone(), item]));
+                Val::rt(t, tmp, false)
+            }
+            Val::Rt(t, Opd::Cond(c)) => Val::rt(t, self.cond_to_var(*c, cx), false),
+            Val::Struct(t, fields) => {
+                Val::Struct(t, Rc::new(fields.iter().map(|f| self.stabilize(f.clone(), cx)).collect()))
+            }
+            other => other,
+        }
+    }
+
+    fn assign_leaves(&mut self, place: &Val, v: Val, ty: Ty, cx: &mut Cx, span: Span) -> R<()> {
+        let mut targets = Vec::new();
+        self.flatten(place.clone(), ty, &mut targets, cx, span)?;
+        let mut items = Vec::new();
+        self.flatten(v, ty, &mut items, cx, span)?;
+        for (t, i) in targets.into_iter().zip(items) {
+            if t != i {
+                cx.action(set_var("=", vec![t, i]));
+            }
+        }
+        Ok(())
+    }
+
+    // ---- expressions -------------------------------------------------------
+
+    fn expr(&mut self, e: &Expr, env: &Env, cx: &mut Cx, want: Option<Ty>) -> R<Val> {
+        let v = self.expr_inner(e, env, cx, want)?;
+        let at = match &e.kind {
+            ExprKind::Ident(_) | ExprKind::SelfType | ExprKind::Str(_) | ExprKind::Int(_) | ExprKind::Float(_) => Some(e.span),
+            ExprKind::Field(_, f) => Some(f.span),
+            ExprKind::Call(callee, _) => match &callee.kind {
+                ExprKind::Field(_, f) => Some(f.span),
+                _ => Some(callee.span),
+            },
+            _ => None,
+        };
+        if let Some(at) = at {
+            let text = self.hover_text(&v);
+            self.hovers.push((at, text));
+        }
+        Ok(v)
+    }
+
+    fn hover_text(&self, v: &Val) -> String {
+        let ty = self.ty_of(v);
+        match v {
+            Val::Type(t) => format!("type `{}`", self.ty_name(*t)),
+            Val::Func(_) | Val::Builtin(..) => String::new(),
+            v if !v.is_runtime() && !matches!(v, Val::Struct(..)) => {
+                format!("`{}` = `{}` (compile-time)", self.ty_name(ty), self.display(v))
+            }
+            Val::Rt(_, Opd::Item { item, .. }) if v.is_constant_item() => {
+                format!("`{}` = `{}`", self.ty_name(ty), item.display())
+            }
+            _ => format!("`{}`", self.ty_name(ty)),
+        }
+    }
+
+    fn record_member_ref(&mut self, base: &Val, field: &Ident) {
+        let sid = match base {
+            Val::Type(Ty::Struct(sid)) | Val::Struct(Ty::Struct(sid), _) => *sid,
+            _ => return,
+        };
+        let info = &self.structs[sid as usize];
+        if let Some(i) = info.fields.iter().position(|f| f.0 == field.name) {
+            if let Some(def) = info.field_spans.get(i) {
+                self.refs.push((field.span, *def));
+            }
+        } else if let Some(item) = info.decls.get(&field.name) {
+            self.refs.push((field.span, item.name().span));
+        }
+    }
+
+    fn decl_completion(&self, name: &str, item: &Item) -> Completion {
+        let Item::Comp { value, .. } = item;
+        let (kind, detail) = match &value.kind {
+            ExprKind::Fn(decl) => {
+                let text = &self.sources.get(decl.span.file).text;
+                let header = text[decl.span.lo as usize..decl.body.span.lo as usize].trim().to_owned();
+                let is_method = decl.params.first().is_some_and(|p| p.name.name == "self");
+                (if is_method { CompletionKind::Method } else { CompletionKind::Function }, header)
+            }
+            ExprKind::StructType(_) | ExprKind::UnionType(_) => (CompletionKind::Type, format!("comp {name}")),
+            ExprKind::Builtin(b, _) if b.name == "import" => (CompletionKind::Module, format!("comp {name}")),
+            _ if name.starts_with(|c: char| c.is_ascii_uppercase()) => (CompletionKind::Type, format!("comp {name}")),
+            _ => (CompletionKind::Value, format!("comp {name}")),
+        };
+        Completion { label: name.to_owned(), kind, detail, def: Some(item.name().span) }
+    }
+
+    fn complete_members(&mut self, base: &Val) {
+        let mut out = Vec::new();
+        let (sid, with_fields, methods_only) = match base {
+            Val::Type(Ty::Struct(sid)) => (Some(*sid), false, false),
+            Val::Struct(Ty::Struct(sid), _) => (Some(*sid), true, false),
+            Val::Rt(..) => (None, false, true),
+            _ => (None, false, false),
+        };
+        let _ = methods_only;
+        if let Some(sid) = sid {
+            let info = &self.structs[sid as usize];
+            if with_fields {
+                for (i, (name, ty)) in info.fields.iter().enumerate() {
+                    out.push(Completion {
+                        label: name.clone(),
+                        kind: CompletionKind::Field,
+                        detail: format!("{name}: {}", self.ty_name(*ty)),
+                        def: info.field_spans.get(i).copied(),
+                    });
+                }
+            }
+            for (name, item) in &info.decls {
+                out.push(self.decl_completion(name, item));
+            }
+        }
+        if let Val::Type(Ty::Union(uid)) = base {
+            for (name, payload) in &self.unions[*uid as usize].variants {
+                let detail = match payload {
+                    Some(t) => format!("{name}({})", self.ty_name(*t)),
+                    None => name.clone(),
+                };
+                out.push(Completion { label: name.clone(), kind: CompletionKind::Variant, detail, def: None });
+            }
+        }
+        if matches!(base, Val::DfTarget) {
+            for (name, detail) in [("handle", "handle(handler: fn(event))"), ("export", "export(function)")] {
+                out.push(Completion { label: name.into(), kind: CompletionKind::Method, detail: detail.into(), def: None });
+            }
+        }
+        self.completion = Some(out);
+    }
+
+    fn complete_scope(&mut self, env: &Env) {
+        let mut out: Vec<Completion> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut cur = Some(env.clone());
+        while let Some(e) = cur {
+            let vars: Vec<(String, Binding)> = e.0.vars.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            for (name, b) in vars {
+                if name.starts_with('~') || !seen.insert(name.clone()) {
+                    continue;
+                }
+                let v = match b {
+                    Binding::Val(v) | Binding::CompMut { val: v, .. } | Binding::RtMut { val: v, .. } => v,
+                };
+                let kind = match &v {
+                    Val::Type(_) => CompletionKind::Type,
+                    Val::Func(_) | Val::Builtin(..) => CompletionKind::Function,
+                    _ => CompletionKind::Value,
+                };
+                let detail = match &v {
+                    Val::Type(t) => format!("type {}", self.ty_name(*t)),
+                    v => format!("{name}: {}", self.ty_name(self.ty_of(v))),
+                };
+                let def = e.0.spans.borrow().get(&name).copied();
+                out.push(Completion { label: name, kind, detail, def });
+            }
+            if let Some(sid) = e.0.ns {
+                let decls: Vec<(String, Item)> =
+                    self.structs[sid as usize].decls.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                for (name, item) in decls {
+                    if seen.insert(name.clone()) {
+                        out.push(self.decl_completion(&name, &item));
+                    }
+                }
+            }
+            cur = e.0.parent.clone();
+        }
+        self.completion = Some(out);
+    }
+
+    fn expr_inner(&mut self, e: &Expr, env: &Env, cx: &mut Cx, want: Option<Ty>) -> R<Val> {
+        let span = e.span;
+        match &e.kind {
+            ExprKind::Int(n) => Ok(match want {
+                Some(Ty::DfNum) => Val::rt(Ty::DfNum, DfItem::Num(n.to_string()), false),
+                _ => Val::Int(n.clone()),
+            }),
+            ExprKind::Float(f) => Ok(match want {
+                Some(Ty::DfNum) => Val::rt(Ty::DfNum, DfItem::Num(fmt_num(*f)), false),
+                _ => Val::Float(*f),
+            }),
+            ExprKind::Bool(b) => Ok(Val::Bool(*b)),
+            ExprKind::Str(parts) => self.string(parts, env, cx, want, span),
+            ExprKind::Ident(name) => self.lookup(env, name, span),
+            ExprKind::SelfType => self.lookup(env, "Self", span),
+            ExprKind::Field(base, field) => {
+                let b = self.expr(base, env, cx, None)?;
+                self.member(b, field)
+            }
+            ExprKind::Call(callee, args) => self.call_expr(callee, args, env, cx, span, want),
+            ExprKind::StructLit(path, fields) => self.struct_lit(path, fields, env, cx, span),
+            ExprKind::Variant(name, payload) => {
+                let Some(Ty::Union(uid)) = want else {
+                    return err(span, format!("cannot infer which union `.{}` belongs to; write `Type.{}`", name.name, name.name));
+                };
+                let Some(idx) = self.unions[uid as usize].variants.iter().position(|v| v.0 == name.name) else {
+                    return err(name.span, format!("`{}` has no alternative `{}`", self.unions[uid as usize].name, name.name));
+                };
+                self.construct_variant(Ty::Union(uid), idx, payload.as_deref(), env, cx, span)
+            }
+            ExprKind::Unary(op, x) => self.unary(*op, x, env, cx, want, span),
+            ExprKind::Binary(op, l, r) => self.binary(*op, l, r, env, cx, want, span),
+            ExprKind::If { cond, then, otherwise, comp } => {
+                self.if_expr(cond, then, otherwise.as_deref(), *comp, env, cx, want, span)
+            }
+            ExprKind::While { cond, body } => self.while_expr(cond, body, env, cx, span),
+            ExprKind::For { var, iter, body } => self.for_expr(var, iter, body, env, cx, span),
+            ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms, env, cx, want, span),
+            ExprKind::Block(b) => self.block(b, env, cx, want),
+            ExprKind::Break(value) => {
+                if cx.comp {
+                    let v = match value {
+                        Some(v) => Some(self.expr(v, env, cx, None)?),
+                        None => None,
+                    };
+                    return Err(Ctrl::Break(v));
+                }
+                if cx.loop_depth == 0 {
+                    return err(span, "`break` outside of a loop");
+                }
+                if value.is_some() {
+                    return err(span, "loop values from `break` are not lowered to DiamondFire yet (Question 003)");
+                }
+                cx.action(Action::new("control", "StopRepeat"));
+                Ok(Val::Never)
+            }
+            ExprKind::Continue => {
+                if cx.comp {
+                    return Err(Ctrl::Continue);
+                }
+                if cx.loop_depth == 0 {
+                    return err(span, "`continue` outside of a loop");
+                }
+                cx.action(Action::new("control", "Skip"));
+                Ok(Val::Never)
+            }
+            ExprKind::Return(value) => self.return_expr(value.as_deref(), env, cx, span),
+            ExprKind::Fn(decl) => Ok(Val::Func(Rc::new(FuncVal { decl: decl.clone(), env: env.clone() }))),
+            ExprKind::StructType(decl) => self.make_struct(decl, env),
+            ExprKind::UnionType(decl) => self.make_union(decl, env),
+            ExprKind::Builtin(name, args) => self.builtin(name, args, env, cx, span, want),
+            ExprKind::Dfir(d) => self.dfir(d, env, cx, span),
+        }
+    }
+
+    fn block(&mut self, b: &Block, env: &Env, cx: &mut Cx, want: Option<Ty>) -> R<Val> {
+        let env = env.child();
+        for stmt in &b.stmts {
+            let v = self.stmt(stmt, &env, cx)?;
+            if matches!(v, Val::Never) && !cx.comp {
+                return Ok(Val::Never);
+            }
+        }
+        match &b.tail {
+            Some(tail) => self.expr(tail, &env, cx, want),
+            None => Ok(Val::Unit),
+        }
+    }
+
+    fn stmt(&mut self, s: &Stmt, env: &Env, cx: &mut Cx) -> R<Val> {
+        match s {
+            Stmt::Let { name, mutable, comp, ty, value, span } => {
+                let want = match ty {
+                    Some(t) => Some(self.eval_type(t, env)?),
+                    None => None,
+                };
+                let v = if *comp {
+                    // `comp` locals evaluate during compilation even in runtime code.
+                    let mut ccx = Cx { comp: true, rt_depth: cx.rt_depth, ..Cx::comp() };
+                    self.expr(value, env, &mut ccx, want).map_err(|c| stray(c, *span))?
+                } else {
+                    self.expr(value, env, cx, want)?
+                };
+                if matches!(v, Val::Never) {
+                    return Ok(Val::Never);
+                }
+                let v = match want {
+                    Some(t) => self.coerce(v, t, value.span)?,
+                    None => v,
+                };
+                if *comp {
+                    if v.is_runtime() {
+                        return err(value.span, "a `comp` binding needs a value known at compile time");
+                    }
+                    let binding = if *mutable { Binding::CompMut { val: v, depth: cx.rt_depth } } else { Binding::Val(v) };
+                    env.define_at(&name.name, binding, name.span);
+                } else if *mutable && !cx.comp {
+                    let ty = self.ty_of(&v);
+                    let place = self.make_vars(ty, &name.name, cx, value.span, true)?;
+                    self.assign_leaves(&place, v, ty, cx, value.span)?;
+                    env.define_at(&name.name, Binding::RtMut { val: place, ty }, name.span);
+                } else if *mutable {
+                    env.define_at(&name.name, Binding::CompMut { val: v, depth: cx.rt_depth }, name.span);
+                } else {
+                    let v = if cx.comp { v } else { self.stabilize(v, cx) };
+                    env.define_at(&name.name, Binding::Val(v), name.span);
+                }
+                Ok(Val::Unit)
+            }
+            Stmt::Expr(e) => {
+                let v = self.expr(e, env, cx, None)?;
+                let t = self.ty_of(&v);
+                if !matches!(t, Ty::Unit | Ty::Never) {
+                    return err(e.span, format!("unused value of type `{}`", self.ty_name(t)))
+                        .map_err(|c| match c {
+                            Ctrl::Err(d) => Ctrl::Err(d.note("discard it explicitly with `_ = ...;` (Question 009)")),
+                            c => c,
+                        });
+                }
+                Ok(if t == Ty::Never { Val::Never } else { Val::Unit })
+            }
+            Stmt::Discard(e) => {
+                let v = self.expr(e, env, cx, None)?;
+                Ok(if matches!(v, Val::Never) { Val::Never } else { Val::Unit })
+            }
+            Stmt::Assign { target, op, value, span } => self.assign(target, *op, value, env, cx, *span),
+        }
+    }
+
+    fn assign(&mut self, target: &Expr, op: Option<BinOp>, value: &Expr, env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
+        // Storage places: `@var(T, name, scope) = value;`
+        if let ExprKind::Builtin(name, _) = &target.kind
+            && name.name == "var" {
+                let place = self.expr(target, env, cx, None)?;
+                let ty = self.ty_of(&place);
+                return self.assign_rt(place, ty, op, value, env, cx, span);
+            }
+        let mut path = Vec::new();
+        let mut root = target;
+        while let ExprKind::Field(base, field) = &root.kind {
+            path.push(field.clone());
+            root = base;
+        }
+        path.reverse();
+        let ExprKind::Ident(root_name) = &root.kind else {
+            return err(target.span, "can only assign to a variable or one of its fields");
+        };
+        let Some((scope_env, binding)) = self.find_binding(env, root_name) else {
+            return err(root.span, format!("unknown name `{root_name}`"));
+        };
+        match binding {
+            Binding::Val(_) => err(
+                root.span,
+                format!("cannot assign to immutable binding `{root_name}`; declare it with `let mut` (Question 013)"),
+            ),
+            Binding::CompMut { val, depth } => {
+                if cx.rt_depth > depth {
+                    return err(span, format!("runtime control flow cannot update `comp mut` `{root_name}` (Question 015)"));
+                }
+                let old = project(&val, &path, self)?;
+                let ty = self.ty_of(&old);
+                let mut ccx = Cx { comp: true, ..Cx::comp() };
+                let rhs = self.expr(value, env, &mut ccx, Some(ty)).map_err(|c| stray(c, span))?;
+                let new = match op {
+                    Some(op) => self.binary_vals(op, old, rhs, &mut ccx, span)?,
+                    None => rhs,
+                };
+                let new = self.coerce(new, ty, value.span)?;
+                if new.is_runtime() {
+                    return err(value.span, "a `comp mut` binding needs a value known at compile time");
+                }
+                let updated = replace_path(&val, &path, new, self)?;
+                scope_env.define(root_name, Binding::CompMut { val: updated, depth });
+                Ok(Val::Unit)
+            }
+            Binding::RtMut { val, .. } => {
+                let place = project(&val, &path, self)?;
+                let ty = self.ty_of(&place);
+                self.assign_rt(place, ty, op, value, env, cx, span)
+            }
+        }
+    }
+
+    fn assign_rt(&mut self, place: Val, ty: Ty, op: Option<BinOp>, value: &Expr, env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
+        let rhs = self.expr(value, env, cx, Some(ty))?;
+        let rhs = self.coerce(rhs, ty, value.span)?;
+        let Some(op) = op else {
+            self.assign_leaves(&place, rhs, ty, cx, span)?;
+            return Ok(Val::Unit);
+        };
+        if ty != Ty::DfNum {
+            return err(span, format!("`{}=` needs a `DfNum` place, found `{}`", op.symbol(), self.ty_name(ty)));
+        }
+        let (target, _, _) = self.item_of(place, cx, span)?;
+        let (amount, _, _) = self.item_of(rhs, cx, span)?;
+        let action = match op {
+            BinOp::Add => set_var("+=", vec![target, amount]),
+            BinOp::Sub => set_var("-=", vec![target, amount]),
+            BinOp::Mul => set_var("x", vec![target.clone(), target, amount]),
+            BinOp::Div => set_var("/", vec![target.clone(), target, amount]).default_tags(),
+            _ => return err(span, "unsupported compound assignment"),
+        };
+        cx.action(action);
+        Ok(Val::Unit)
+    }
+
+    fn member(&mut self, base: Val, field: &Ident) -> R<Val> {
+        let name = field.name.as_str();
+        if name == COMPLETION_SENTINEL {
+            self.complete_members(&base);
+            return err(field.span, "completion");
+        }
+        self.record_member_ref(&base, field);
+        match &base {
+            Val::Type(Ty::Struct(sid)) => self.struct_decl(*sid, name, field.span),
+            Val::Type(Ty::Union(uid)) => {
+                let uid = *uid;
+                let Some(idx) = self.unions[uid as usize].variants.iter().position(|v| v.0 == name) else {
+                    return err(field.span, format!("`{}` has no alternative `{name}`", self.unions[uid as usize].name));
+                };
+                let ty = Ty::Union(uid);
+                Ok(match self.unions[uid as usize].variants[idx].1 {
+                    None => Val::Union(ty, idx, None),
+                    // Payload alternatives are constructor function values (Question 053).
+                    Some(_) => Val::Builtin("variant", Box::new(Val::Union(ty, idx, None))),
+                })
+            }
+            Val::Struct(Ty::Struct(sid), fields) => {
+                let sid = *sid;
+                if let Some(i) = self.structs[sid as usize].fields.iter().position(|f| f.0 == name) {
+                    return Ok(fields[i].clone());
+                }
+                self.struct_decl(sid, name, field.span)
+            }
+            Val::DfTarget if matches!(name, "handle" | "export") => {
+                Ok(Val::Builtin(if name == "handle" { "handle" } else { "export" }, Box::new(base)))
+            }
+            other => {
+                let t = self.ty_of(other);
+                err(field.span, format!("`{}` has no member `{name}`", self.ty_name(t)))
+            }
+        }
+    }
+
+    fn struct_lit(&mut self, path: &Expr, fields: &[(Ident, Expr)], env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
+        let ty = match self.expr(path, env, &mut Cx::comp(), None).map_err(|c| stray(c, span))? {
+            Val::Type(t @ Ty::Struct(_)) => t,
+            other => {
+                let t = self.ty_of(&other);
+                return err(path.span, format!("`{}` is not a struct type", self.ty_name(t)));
+            }
+        };
+        let Ty::Struct(sid) = ty else { unreachable!() };
+        let decl_fields = self.structs[sid as usize].fields.clone();
+        let mut values: Vec<Option<Val>> = vec![None; decl_fields.len()];
+        for (name, value) in fields {
+            let Some(i) = decl_fields.iter().position(|f| f.0 == name.name) else {
+                return err(name.span, format!("`{}` has no field `{}`", self.ty_name(ty), name.name));
+            };
+            if values[i].is_some() {
+                return err(name.span, format!("field `{}` is given twice", name.name));
+            }
+            let v = self.expr(value, env, cx, Some(decl_fields[i].1))?;
+            let v = self.coerce(v, decl_fields[i].1, value.span)?;
+            let v = if cx.comp { v } else { self.stabilize(v, cx) };
+            values[i] = Some(v);
+        }
+        let missing: Vec<_> = decl_fields.iter().zip(&values).filter(|(_, v)| v.is_none()).map(|(f, _)| f.0.clone()).collect();
+        if !missing.is_empty() {
+            return err(span, format!("missing field(s) {} in `{}`", missing.join(", "), self.ty_name(ty)));
+        }
+        Ok(Val::Struct(ty, Rc::new(values.into_iter().map(Option::unwrap).collect())))
+    }
+
+    fn construct_variant(&mut self, ty: Ty, idx: usize, payload: Option<&Expr>, env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
+        let Ty::Union(uid) = ty else { unreachable!() };
+        let (name, pty) = self.unions[uid as usize].variants[idx].clone();
+        match (pty, payload) {
+            (None, None) => Ok(Val::Union(ty, idx, None)),
+            (Some(pty), Some(p)) => {
+                let v = self.expr(p, env, cx, Some(pty))?;
+                let v = self.coerce(v, pty, p.span)?;
+                if v.is_runtime() {
+                    return err(p.span, "runtime union values are not lowered to DiamondFire yet");
+                }
+                Ok(Val::Union(ty, idx, Some(Box::new(v))))
+            }
+            (None, Some(_)) => err(span, format!("alternative `{name}` has no payload")),
+            (Some(_), None) => err(span, format!("alternative `{name}` needs a payload")),
+        }
+    }
+
+    fn make_struct(&mut self, decl: &Rc<StructDecl>, env: &Env) -> R<Val> {
+        let sid = self.structs.len() as u32;
+        let senv = env.ns_child(sid);
+        senv.define("Self", Binding::Val(Val::Type(Ty::Struct(sid))));
+        let mut decls = IndexMap::new();
+        for item in &decl.decls {
+            let ident = item.name().clone();
+            if decls.insert(ident.name.clone(), item.clone()).is_some() {
+                return err(ident.span, format!("`{}` is declared twice", ident.name));
+            }
+        }
+        self.structs.push(StructInfo {
+            name: "<anonymous struct>".into(),
+            named: false,
+            fields: Vec::new(),
+            field_spans: decl.fields.iter().map(|f| f.0.span).collect(),
+            decls,
+            cache: HashMap::new(),
+            env: Some(senv.clone()),
+            is_file: false,
+        });
+        let mut fields = Vec::new();
+        for (name, ty_expr) in &decl.fields {
+            if fields.iter().any(|(n, _): &(String, Ty)| *n == name.name) {
+                return err(name.span, format!("field `{}` is declared twice", name.name));
+            }
+            if self.structs[sid as usize].decls.contains_key(&name.name) {
+                return err(name.span, format!("`{}` is both a field and a declaration", name.name));
+            }
+            let ty = self.eval_type(ty_expr, &senv)?;
+            if ty == Ty::Struct(sid) {
+                return err(ty_expr.span, "a struct cannot contain itself by value");
+            }
+            fields.push((name.name.clone(), ty));
+        }
+        self.structs[sid as usize].fields = fields;
+        Ok(Val::Type(Ty::Struct(sid)))
+    }
+
+    fn make_union(&mut self, decl: &Rc<UnionDecl>, env: &Env) -> R<Val> {
+        let mut variants = Vec::new();
+        for (name, payload) in &decl.variants {
+            if variants.iter().any(|(n, _): &(String, Option<Ty>)| *n == name.name) {
+                return err(name.span, format!("alternative `{}` is declared twice", name.name));
+            }
+            let ty = match payload {
+                Some(p) => Some(self.eval_type(p, env)?),
+                None => None,
+            };
+            variants.push((name.name.clone(), ty));
+        }
+        self.unions.push(UnionInfo { name: "<anonymous union>".into(), named: false, variants });
+        Ok(Val::Type(Ty::Union(self.unions.len() as u32 - 1)))
+    }
+
+    // ---- operators ---------------------------------------------------------
+
+    fn unary(&mut self, op: UnOp, x: &Expr, env: &Env, cx: &mut Cx, want: Option<Ty>, span: Span) -> R<Val> {
+        let v = self.expr(x, env, cx, want)?;
+        match (op, v) {
+            (UnOp::Neg, Val::Int(n)) => Ok(Val::Int(-n)),
+            (UnOp::Neg, Val::Float(f)) => Ok(Val::Float(-f)),
+            (UnOp::Neg, Val::Rt(Ty::DfNum, Opd::Item { item: DfItem::Num(n), .. })) => {
+                let negated = n.strip_prefix('-').map(str::to_owned).unwrap_or_else(|| format!("-{n}"));
+                Ok(Val::rt(Ty::DfNum, DfItem::Num(negated), false))
+            }
+            (UnOp::Neg, v @ Val::Rt(Ty::DfNum, _)) => {
+                let (item, _, _) = self.item_of(v, cx, span)?;
+                let t = DfItem::line(cx.temp());
+                cx.action(set_var("-", vec![t.clone(), DfItem::Num("0".into()), item]));
+                Ok(Val::rt(Ty::DfNum, t, false))
+            }
+            (UnOp::Not, Val::Bool(b)) => Ok(Val::Bool(!b)),
+            (UnOp::Not, v @ Val::Rt(Ty::Bool, _)) => {
+                let mut c = self.to_cond(v, cx, span)?;
+                c.negated = !c.negated;
+                Ok(Val::Rt(Ty::Bool, Opd::Cond(Box::new(c))))
+            }
+            (op, v) => {
+                let t = self.ty_of(&v);
+                err(span, format!("cannot apply `{}` to `{}`", if op == UnOp::Neg { "-" } else { "!" }, self.ty_name(t)))
+            }
+        }
+    }
+
+    fn binary(&mut self, op: BinOp, l: &Expr, r: &Expr, env: &Env, cx: &mut Cx, want: Option<Ty>, span: Span) -> R<Val> {
+        if matches!(op, BinOp::And | BinOp::Or) {
+            return self.logical(op, l, r, env, cx, span);
+        }
+        let operand_want = if op.is_comparison() { None } else { want };
+        let mut lv = self.expr(l, env, cx, operand_want)?;
+        let lt = self.ty_of(&lv);
+        let rwant = if matches!(lt, Ty::I32 | Ty::F64) && is_num_literal(l) { operand_want } else { Some(lt) };
+        let rv = self.expr(r, env, cx, rwant)?;
+        if self.ty_of(&rv) == Ty::DfNum && is_num_literal(l) && matches!(lt, Ty::I32 | Ty::F64) {
+            lv = self.expr(l, env, cx, Some(Ty::DfNum))?;
+        }
+        self.binary_vals(op, lv, rv, cx, span)
+    }
+
+    fn binary_vals(&mut self, op: BinOp, lv: Val, rv: Val, cx: &mut Cx, span: Span) -> R<Val> {
+        let (lt, rt) = (self.ty_of(&lv), self.ty_of(&rv));
+        // Compile-time folding: exact for integers (Question 039).
+        match (&lv, &rv) {
+            (Val::Int(a), Val::Int(b)) => {
+                return Ok(match op {
+                    BinOp::Add => Val::Int(a + b),
+                    BinOp::Sub => Val::Int(a - b),
+                    BinOp::Mul => Val::Int(a * b),
+                    BinOp::Div | BinOp::Rem if *b == BigInt::from(0) => return err(span, "division by zero"),
+                    BinOp::Div => Val::Int(a / b),
+                    BinOp::Rem => Val::Int(a % b),
+                    BinOp::Eq => Val::Bool(a == b),
+                    BinOp::Ne => Val::Bool(a != b),
+                    BinOp::Lt => Val::Bool(a < b),
+                    BinOp::Le => Val::Bool(a <= b),
+                    BinOp::Gt => Val::Bool(a > b),
+                    BinOp::Ge => Val::Bool(a >= b),
+                    BinOp::And | BinOp::Or => unreachable!(),
+                });
+            }
+            (Val::Float(a), Val::Float(b)) => {
+                return Ok(match op {
+                    BinOp::Add => Val::Float(a + b),
+                    BinOp::Sub => Val::Float(a - b),
+                    BinOp::Mul => Val::Float(a * b),
+                    BinOp::Div => Val::Float(a / b),
+                    BinOp::Rem => Val::Float(a % b),
+                    BinOp::Eq => Val::Bool(a == b),
+                    BinOp::Ne => Val::Bool(a != b),
+                    BinOp::Lt => Val::Bool(a < b),
+                    BinOp::Le => Val::Bool(a <= b),
+                    BinOp::Gt => Val::Bool(a > b),
+                    BinOp::Ge => Val::Bool(a >= b),
+                    BinOp::And | BinOp::Or => unreachable!(),
+                });
+            }
+            (Val::Str(a), Val::Str(b)) => {
+                return match op {
+                    BinOp::Add => Ok(Val::Str(format!("{a}{b}").into())),
+                    BinOp::Eq => Ok(Val::Bool(a == b)),
+                    BinOp::Ne => Ok(Val::Bool(a != b)),
+                    _ => err(span, format!("cannot apply `{}` to `str`", op.symbol())),
+                };
+            }
+            (Val::Bool(a), Val::Bool(b)) if matches!(op, BinOp::Eq | BinOp::Ne) => {
+                return Ok(Val::Bool((a == b) == (op == BinOp::Eq)));
+            }
+            _ => {}
+        }
+        if lt != rt {
+            let mut d = Diag::error(span, format!("mismatched operand types `{}` and `{}` for `{}`", self.ty_name(lt), self.ty_name(rt), op.symbol()));
+            if matches!((lt, rt), (Ty::DfNum, Ty::I32 | Ty::F64) | (Ty::I32 | Ty::F64, Ty::DfNum)) {
+                d = d.note("ordinary and DiamondFire numbers convert explicitly with `df.num(...)` (Question 036)");
+            }
+            return Err(Ctrl::Err(d));
+        }
+        if cx.comp {
+            return err(span, format!("`{}` on `{}` runs on DiamondFire, not during compilation", op.symbol(), self.ty_name(lt)));
+        }
+        if op.is_comparison() {
+            let action = match op {
+                BinOp::Eq => "=",
+                BinOp::Ne => "!=",
+                BinOp::Lt => "<",
+                BinOp::Le => "<=",
+                BinOp::Gt => ">",
+                BinOp::Ge => ">=",
+                _ => unreachable!(),
+            };
+            if !op_is_equality(op) && lt != Ty::DfNum {
+                return err(span, format!("`{}` needs `DfNum` operands, found `{}`", op.symbol(), self.ty_name(lt)));
+            }
+            if lt.df_kind().is_none() {
+                return err(span, format!("cannot compare `{}` values at runtime", self.ty_name(lt)));
+            }
+            let (a, _, _) = self.item_of(lv, cx, span)?;
+            let (b, _, _) = self.item_of(rv, cx, span)?;
+            return Ok(Val::Rt(Ty::Bool, Opd::Cond(Box::new(Action::new("if_var", action).with_args(vec![a, b])))));
+        }
+        if lt != Ty::DfNum {
+            return err(span, format!("cannot apply `{}` to `{}` at runtime", op.symbol(), self.ty_name(lt)));
+        }
+        let (a, _, _) = self.item_of(lv, cx, span)?;
+        let (b, _, _) = self.item_of(rv, cx, span)?;
+        let t = DfItem::line(cx.temp());
+        let action = match op {
+            BinOp::Add => set_var("+", vec![t.clone(), a, b]),
+            BinOp::Sub => set_var("-", vec![t.clone(), a, b]),
+            BinOp::Mul => set_var("x", vec![t.clone(), a, b]),
+            BinOp::Div => set_var("/", vec![t.clone(), a, b]).default_tags(),
+            BinOp::Rem => set_var("%", vec![t.clone(), a, b]).default_tags(),
+            _ => unreachable!(),
+        };
+        cx.action(action);
+        Ok(Val::rt(Ty::DfNum, t, false))
+    }
+
+    fn logical(&mut self, op: BinOp, l: &Expr, r: &Expr, env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
+        let lv = self.expr(l, env, cx, Some(Ty::Bool))?;
+        let lv = self.coerce(lv, Ty::Bool, l.span)?;
+        if let Val::Bool(b) = lv {
+            // Short-circuit during compilation.
+            if (op == BinOp::And) != b {
+                return Ok(Val::Bool(b));
+            }
+            let rv = self.expr(r, env, cx, Some(Ty::Bool))?;
+            return self.coerce(rv, Ty::Bool, r.span);
+        }
+        // Runtime `a && b`: t = 0; if a { if b { t = 1 } }
+        // Runtime `a || b`: t = 1; if !a { if !b { t = 0 } }
+        let result = DfItem::line(cx.temp());
+        let (start, flipped) = if op == BinOp::Or { ("1", "0") } else { ("0", "1") };
+        cx.action(set_var("=", vec![result.clone(), DfItem::Num(start.into())]));
+        let mut cond = self.to_cond(lv, cx, l.span)?;
+        if op == BinOp::Or {
+            cond.negated = !cond.negated;
+        }
+        cx.push();
+        cx.rt_depth += 1;
+        let rv = self.expr(r, env, cx, Some(Ty::Bool));
+        cx.rt_depth -= 1;
+        let rv = self.coerce(rv?, Ty::Bool, r.span)?;
+        match rv {
+            Val::Bool(b) => {
+                if b == (op == BinOp::And) {
+                    cx.action(set_var("=", vec![result.clone(), DfItem::Num(flipped.into())]));
+                }
+            }
+            rv => {
+                let mut rcond = self.to_cond(rv, cx, span)?;
+                if op == BinOp::Or {
+                    rcond.negated = !rcond.negated;
+                }
+                let set = Op::Action(set_var("=", vec![result.clone(), DfItem::Num(flipped.into())]));
+                cx.emit(Op::If { cond: rcond, then: vec![set], otherwise: None });
+            }
+        }
+        let then = cx.pop();
+        cx.emit(Op::If { cond, then, otherwise: None });
+        Ok(Val::rt(Ty::Bool, result, false))
+    }
+
+    // ---- control flow ------------------------------------------------------
+
+    #[allow(clippy::too_many_arguments)]
+    fn if_expr(&mut self, cond: &Expr, then: &Block, otherwise: Option<&Expr>, comp: bool, env: &Env, cx: &mut Cx, want: Option<Ty>, span: Span) -> R<Val> {
+        if comp {
+            // `@if`: only the selected branch is resolved and checked (Question 018).
+            let mut ccx = Cx { comp: true, ..Cx::comp() };
+            let c = self.expr(cond, env, &mut ccx, Some(Ty::Bool)).map_err(|c| stray(c, span))?;
+            let Val::Bool(b) = c else {
+                return err(cond.span, "`@if` needs a condition known at compile time");
+            };
+            return if b {
+                self.block(then, env, cx, want)
+            } else if let Some(o) = otherwise {
+                self.expr(o, env, cx, want)
+            } else {
+                Ok(Val::Unit)
+            };
+        }
+        let c = self.expr(cond, env, cx, Some(Ty::Bool))?;
+        let c = self.coerce(c, Ty::Bool, cond.span)?;
+        if let Val::Bool(b) = c {
+            let v = if b {
+                self.block(then, env, cx, want)?
+            } else if let Some(o) = otherwise {
+                self.expr(o, env, cx, want)?
+            } else {
+                Val::Unit
+            };
+            if otherwise.is_none() && !matches!(self.ty_of(&v), Ty::Unit | Ty::Never) {
+                return err(span, "an `if` without `else` must produce unit (Question 008)");
+            }
+            return Ok(v);
+        }
+        if cx.comp {
+            return err(cond.span, "this condition is not known at compile time");
+        }
+        let action = self.to_cond(c, cx, cond.span)?;
+        cx.rt_depth += 1;
+        let result = self.rt_if(action, then, otherwise, env, cx, want, span);
+        cx.rt_depth -= 1;
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rt_if(&mut self, cond: Action, then: &Block, otherwise: Option<&Expr>, env: &Env, cx: &mut Cx, want: Option<Ty>, span: Span) -> R<Val> {
+        cx.push();
+        let tv = self.block(then, env, cx, want)?;
+        // A compile-time `str` chosen by a runtime condition becomes DfString.
+        let tv = if self.ty_of(&tv) == Ty::Str { self.coerce(tv, Ty::DfString, span)? } else { tv };
+        let tty = self.ty_of(&tv);
+        let mut slots: Option<(Val, Ty)> = None;
+        if !matches!(tty, Ty::Unit | Ty::Never) {
+            if otherwise.is_none() {
+                cx.pop();
+                return err(span, "an `if` without `else` must produce unit (Question 008)");
+            }
+            let place = self.make_vars(tty, "if", cx, span, false)?;
+            self.assign_leaves(&place, tv, tty, cx, span)?;
+            slots = Some((place, tty));
+        }
+        let then_ops = cx.pop();
+        let mut else_ops = None;
+        let mut ety = if otherwise.is_some() { Ty::Never } else { Ty::Unit };
+        if let Some(o) = otherwise {
+            cx.push();
+            let ev = self.expr(o, env, cx, want.or(slots.as_ref().map(|s| s.1)))?;
+            let ev = if self.ty_of(&ev) == Ty::Str { self.coerce(ev, Ty::DfString, o.span)? } else { ev };
+            ety = self.ty_of(&ev);
+            match &slots {
+                Some((place, ty)) => {
+                    let ev = self.coerce(ev, *ty, o.span)?;
+                    if ety != Ty::Never {
+                        self.assign_leaves(place, ev, *ty, cx, span)?;
+                    }
+                }
+                None if !matches!(ety, Ty::Unit | Ty::Never) => {
+                    if tty == Ty::Unit {
+                        cx.pop();
+                        return err(o.span, format!("`if` branches disagree: unit and `{}`", self.ty_name(ety)));
+                    }
+                    let place = self.make_vars(ety, "if", cx, span, false)?;
+                    self.assign_leaves(&place, ev, ety, cx, span)?;
+                    slots = Some((place, ety));
+                }
+                None => {}
+            }
+            else_ops = Some(cx.pop());
+        }
+        cx.emit(Op::If { cond, then: then_ops, otherwise: else_ops });
+        Ok(match slots {
+            Some((place, _)) => place,
+            None if tty == Ty::Never && ety == Ty::Never => Val::Never,
+            None => Val::Unit,
+        })
+    }
+
+    fn while_expr(&mut self, cond: &Expr, body: &Block, env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
+        if cx.comp {
+            let mut iterations = 0u64;
+            loop {
+                iterations += 1;
+                if iterations > 10_000_000 {
+                    return err(span, "compile-time loop exceeded 10,000,000 iterations");
+                }
+                let c = self.expr(cond, env, cx, Some(Ty::Bool))?;
+                match c {
+                    Val::Bool(false) => break,
+                    Val::Bool(true) => {}
+                    _ => return err(cond.span, "expected a compile-time `bool`"),
+                }
+                match self.block(body, env, cx, None) {
+                    Ok(_) | Err(Ctrl::Continue) => {}
+                    Err(Ctrl::Break(_)) => break,
+                    Err(e) => return Err(e),
+                }
+            }
+            return Ok(Val::Unit);
+        }
+        cx.push();
+        cx.loop_depth += 1;
+        cx.rt_depth += 1;
+        let result = (|| -> R<()> {
+            let c = self.expr(cond, env, cx, Some(Ty::Bool))?;
+            let c = self.coerce(c, Ty::Bool, cond.span)?;
+            match c {
+                Val::Bool(true) => {}
+                Val::Bool(false) => cx.action(Action::new("control", "StopRepeat")),
+                c => {
+                    let mut a = self.to_cond(c, cx, cond.span)?;
+                    a.negated = !a.negated;
+                    cx.emit(Op::If { cond: a, then: vec![Op::Action(Action::new("control", "StopRepeat"))], otherwise: None });
+                }
+            }
+            let v = self.block(body, env, cx, None)?;
+            if !matches!(self.ty_of(&v), Ty::Unit | Ty::Never) {
+                return err(body.span, "a loop body must produce unit");
+            }
+            Ok(())
+        })();
+        cx.loop_depth -= 1;
+        cx.rt_depth -= 1;
+        let ops = cx.pop();
+        result?;
+        cx.emit(Op::Repeat { head: Action::new("repeat", "Forever"), body: ops });
+        Ok(Val::Unit)
+    }
+
+    fn for_expr(&mut self, var: &Ident, iter: &ForIter, body: &Block, env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
+        if cx.comp {
+            let ForIter::Range(a, b) = iter else {
+                return err(span, "compile-time `for` supports integer ranges only");
+            };
+            let (Val::Int(start), Val::Int(end)) = (self.expr(a, env, cx, None)?, self.expr(b, env, cx, None)?) else {
+                return err(span, "compile-time ranges need integer bounds");
+            };
+            let mut i = start;
+            while i < end {
+                let benv = env.child();
+                benv.define_at(&var.name, Binding::Val(Val::Int(i.clone())), var.span);
+                match self.block(body, &benv, cx, None) {
+                    Ok(_) | Err(Ctrl::Continue) => {}
+                    Err(Ctrl::Break(_)) => break,
+                    Err(e) => return Err(e),
+                }
+                i += 1;
+            }
+            return Ok(Val::Unit);
+        }
+        let name = cx.fresh(&var.name);
+        let var_item = DfItem::line(name);
+        let benv = env.child();
+        let head = match iter {
+            ForIter::Range(a, b) => {
+                let start = self.expr(a, env, cx, Some(Ty::DfNum))?;
+                let start = self.coerce(start, Ty::DfNum, a.span)?;
+                let end = self.expr(b, env, cx, Some(Ty::DfNum))?;
+                let end = self.coerce(end, Ty::DfNum, b.span)?;
+                let (start, _, _) = self.item_of(start, cx, a.span)?;
+                // flang ranges exclude the end; DiamondFire's Range includes it.
+                let last = match end {
+                    Val::Rt(_, Opd::Item { item: DfItem::Num(n), .. }) if n.parse::<f64>().is_ok() => {
+                        DfItem::Num(fmt_num(n.parse::<f64>().unwrap() - 1.0))
+                    }
+                    end => {
+                        let (end, _, _) = self.item_of(end, cx, b.span)?;
+                        let t = DfItem::line(cx.temp());
+                        cx.action(set_var("-", vec![t.clone(), end, DfItem::Num("1".into())]));
+                        t
+                    }
+                };
+                benv.define_at(&var.name, Binding::Val(Val::rt(Ty::DfNum, var_item.clone(), false)), var.span);
+                exact_action("repeat", "Range").with_args(vec![var_item, start, last])
+            }
+            ForIter::Expr(e) => {
+                let list = self.expr(e, env, cx, None)?;
+                let Ty::DfList(i) = self.ty_of(&list) else {
+                    let t = self.ty_of(&list);
+                    return err(e.span, format!("cannot iterate over `{}` at runtime; use a range or a DfList", self.ty_name(t)));
+                };
+                let elem = self.lists[i as usize];
+                let leaves = self.leaf_types_at(elem, e.span)?;
+                if leaves.len() != 1 {
+                    return err(e.span, format!("list elements of type `{}` must have exactly one runtime field", self.ty_name(elem)));
+                }
+                let list = self.stabilize(list, cx);
+                let (mut list_item, _, _) = self.item_of(list, cx, e.span)?;
+                if !list_item.is_var() {
+                    let t = DfItem::line(cx.temp());
+                    cx.action(set_var("=", vec![t.clone(), list_item]));
+                    list_item = t;
+                }
+                let value = self.rebuild(elem, &mut std::iter::once(Val::rt(leaves[0], var_item.clone(), false)));
+                benv.define_at(&var.name, Binding::Val(value), var.span);
+                exact_action("repeat", "ForEach").with_args(vec![var_item, list_item])
+            }
+        };
+        cx.push();
+        cx.loop_depth += 1;
+        cx.rt_depth += 1;
+        let v = self.block(body, &benv, cx, None);
+        cx.loop_depth -= 1;
+        cx.rt_depth -= 1;
+        let ops = cx.pop();
+        let v = v?;
+        if !matches!(self.ty_of(&v), Ty::Unit | Ty::Never) {
+            return err(body.span, "a loop body must produce unit");
+        }
+        cx.emit(Op::Repeat { head, body: ops });
+        Ok(Val::Unit)
+    }
+
+    fn match_expr(&mut self, scrutinee: &Expr, arms: &[MatchArm], env: &Env, cx: &mut Cx, want: Option<Ty>, span: Span) -> R<Val> {
+        let v = self.expr(scrutinee, env, cx, None)?;
+        if v.is_runtime() {
+            return err(scrutinee.span, "`match` on runtime values is not lowered to DiamondFire yet");
+        }
+        let ty = self.ty_of(&v);
+        if let Ty::Union(uid) = ty {
+            let variants = self.unions[uid as usize].variants.clone();
+            let mut covered = vec![false; variants.len()];
+            let mut wildcard = false;
+            for arm in arms {
+                match &arm.pattern {
+                    Pattern::Variant { name, binding } => {
+                        let Some(i) = variants.iter().position(|v| v.0 == name.name) else {
+                            return err(name.span, format!("`{}` has no alternative `{}`", self.ty_name(ty), name.name));
+                        };
+                        if binding.is_some() && variants[i].1.is_none() {
+                            return err(name.span, format!("alternative `{}` has no payload to bind", name.name));
+                        }
+                        covered[i] = true;
+                    }
+                    Pattern::Wildcard(_) => wildcard = true,
+                    Pattern::Literal(e) => return err(e.span, "literal patterns cannot match a union"),
+                }
+            }
+            if !wildcard && covered.iter().any(|c| !c) {
+                let missing: Vec<_> = variants.iter().zip(&covered).filter(|(_, c)| !**c).map(|(v, _)| format!(".{}", v.0)).collect();
+                return err(span, format!("non-exhaustive match: missing {}", missing.join(", ")));
+            }
+        }
+        for arm in arms {
+            let aenv = env.child();
+            let hit = match &arm.pattern {
+                Pattern::Wildcard(_) => true,
+                Pattern::Variant { name, binding } => match &v {
+                    Val::Union(Ty::Union(uid), i, payload) => {
+                        let hit = self.unions[*uid as usize].variants[*i].0 == name.name;
+                        if hit
+                            && let (Some(b), Some(p)) = (binding, payload) {
+                                aenv.define_at(&b.name, Binding::Val((**p).clone()), b.span);
+                            }
+                        hit
+                    }
+                    _ => return err(name.span, format!("cannot match `{}` against an alternative", self.ty_name(ty))),
+                },
+                Pattern::Literal(e) => {
+                    let pv = self.expr(e, env, &mut Cx::comp(), Some(ty)).map_err(|c| stray(c, e.span))?;
+                    self.key(&pv) == self.key(&v)
+                }
+            };
+            if hit {
+                return self.expr(&arm.body, &aenv, cx, want);
+            }
+        }
+        err(span, format!("no match arm matches {}", self.display(&v)))
+    }
+
+    fn return_expr(&mut self, value: Option<&Expr>, env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
+        let want = cx.ret_ty;
+        let v = match value {
+            Some(e) => {
+                let v = self.expr(e, env, cx, Some(want))?;
+                self.coerce(v, want, e.span)?
+            }
+            None => Val::Unit,
+        };
+        match cx.ret {
+            RetKind::Comp => Err(Ctrl::Return(v)),
+            RetKind::Inline => err(span, "`return` inside an `inline fn` is not supported yet; use the body's final expression"),
+            RetKind::EventRoot => {
+                cx.action(Action::new("control", "End"));
+                Ok(Val::Never)
+            }
+            RetKind::Function => {
+                let mut items = Vec::new();
+                self.flatten(v, want, &mut items, cx, span)?;
+                for (slot, item) in cx.ret_slots.clone().into_iter().zip(items) {
+                    cx.action(set_var("=", vec![slot, item]));
+                }
+                cx.action(Action::new("control", "Return"));
+                Ok(Val::Never)
+            }
+        }
+    }
+
+    // ---- strings -----------------------------------------------------------
+
+    fn string(&mut self, parts: &[StrPart], env: &Env, cx: &mut Cx, want: Option<Ty>, span: Span) -> R<Val> {
+        let mut vals = Vec::new();
+        for part in parts {
+            match part {
+                StrPart::Lit(s) => vals.push((Val::Str(s.as_str().into()), span)),
+                StrPart::Expr(e) => vals.push((self.expr(e, env, cx, None)?, e.span)),
+            }
+        }
+        let comp = vals.iter().all(|(v, _)| matches!(v, Val::Str(_) | Val::Int(_) | Val::Float(_) | Val::Bool(_)));
+        if comp {
+            let s: String = vals.iter().map(|(v, _)| self.display(v)).collect();
+            let v = Val::Str(s.into());
+            return match want {
+                Some(t @ (Ty::DfString | Ty::DfStyled)) => self.coerce(v, t, span),
+                _ => Ok(v),
+            };
+        }
+        if cx.comp {
+            return err(span, "this string mentions runtime values, so it cannot be built during compilation");
+        }
+        let mut template = String::new();
+        let mut volatile = false;
+        for (v, vspan) in vals {
+            match v {
+                Val::Str(_) | Val::Int(_) | Val::Float(_) | Val::Bool(_) => template.push_str(&self.display(&v)),
+                Val::Rt(_, Opd::Item { item: DfItem::Txt(t) | DfItem::Comp(t), volatile: vol }) => {
+                    template.push_str(&t);
+                    volatile |= vol;
+                }
+                Val::Rt(_, Opd::Item { item: DfItem::Num(n), .. }) => template.push_str(&n),
+                Val::Rt(_, Opd::Item { item: DfItem::Var { name, scope: DfScope::Line }, volatile: vol }) => {
+                    template.push_str(&format!("%var({name})"));
+                    volatile |= vol;
+                }
+                v @ Val::Rt(..) => {
+                    let v = self.stabilize(mark_volatile(v), cx);
+                    let (item, _, _) = self.item_of(v, cx, vspan)?;
+                    let DfItem::Var { name, .. } = item else { unreachable!() };
+                    template.push_str(&format!("%var({name})"));
+                }
+                other => {
+                    let t = self.ty_of(&other);
+                    return err(vspan, format!("cannot interpolate a value of type `{}`", self.ty_name(t)));
+                }
+            }
+        }
+        Ok(if want == Some(Ty::DfStyled) {
+            Val::rt(Ty::DfStyled, DfItem::Comp(template), volatile)
+        } else {
+            Val::rt(Ty::DfString, DfItem::Txt(template), volatile)
+        })
+    }
+
+    // ---- calls -------------------------------------------------------------
+
+    fn call_expr(&mut self, callee: &Expr, args: &[Expr], env: &Env, cx: &mut Cx, span: Span, want: Option<Ty>) -> R<Val> {
+        if let ExprKind::Field(base, name) = &callee.kind {
+            let recv = self.expr(base, env, cx, None)?;
+            if let Some(Ty::Struct(sid)) = Some(self.ty_of(&recv)).filter(|_| !matches!(recv, Val::Type(_))) {
+                let is_field = self.structs[sid as usize].fields.iter().any(|f| f.0 == name.name);
+                if !is_field && name.name != COMPLETION_SENTINEL
+                    && let Some(item) = self.structs[sid as usize].decls.get(&name.name)
+                {
+                    self.refs.push((name.span, item.name().span));
+                }
+                if !is_field && name.name != COMPLETION_SENTINEL
+                    && let Val::Func(f) = self.struct_decl(sid, &name.name, name.span)? {
+                        return self.call(&f, Some((recv, base.span)), args, env, cx, span);
+                    }
+            }
+            let f = self.member(recv, name)?;
+            return self.call_value(f, args, env, cx, span, want);
+        }
+        let f = self.expr(callee, env, cx, None)?;
+        self.call_value(f, args, env, cx, span, want)
+    }
+
+    fn call_value(&mut self, f: Val, args: &[Expr], env: &Env, cx: &mut Cx, span: Span, _want: Option<Ty>) -> R<Val> {
+        match f {
+            Val::Func(f) => self.call(&f, None, args, env, cx, span),
+            Val::Builtin(name, recv) => self.builtin_method(name, *recv, args, env, cx, span),
+            other => {
+                let t = self.ty_of(&other);
+                err(span, format!("`{}` is not callable", self.ty_name(t)))
+            }
+        }
+    }
+
+    fn call(&mut self, f: &Rc<FuncVal>, self_arg: Option<(Val, Span)>, args: &[Expr], env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
+        let decl = f.decl.clone();
+        let offset = usize::from(self_arg.is_some());
+        if args.len() + offset != decl.params.len() {
+            return err(
+                span,
+                format!("`{}` takes {} argument(s), {} given", f.name(), decl.params.len() - offset.min(decl.params.len()), args.len()),
+            );
+        }
+        let comp_call = decl.comp_only || cx.comp;
+        let inline = !comp_call && decl.inline;
+        let fenv = f.env.child();
+        let mut vals = Vec::new();
+        let mut self_arg = self_arg;
+        for (i, p) in decl.params.iter().enumerate() {
+            let pty = self.eval_type(&p.ty, &fenv)?;
+            let (v, vspan) = if i == 0 && offset == 1 {
+                self_arg.take().unwrap()
+            } else {
+                let a = &args[i - offset];
+                (self.expr(a, env, cx, Some(pty))?, a.span)
+            };
+            let v = self.coerce(v, pty, vspan)?;
+            if (p.comp || decl.comp_only) && v.is_runtime() && !v.is_constant_item() {
+                return err(vspan, format!("parameter `{}` of `{}` needs a value known at compile time", p.name.name, f.name()));
+            }
+            let v = if inline { self.stabilize(v, cx) } else { v };
+            fenv.define_at(&p.name.name, Binding::Val(v.clone()), p.name.span);
+            vals.push((v, pty, p.comp));
+        }
+        let ret_ty = match &decl.ret {
+            Some(t) => self.eval_type(t, &fenv)?,
+            None => Ty::Unit,
+        };
+        if comp_call {
+            let memo = (ret_ty == Ty::Type).then(|| {
+                format!("{:?}({})", f.id(), vals.iter().map(|(v, _, _)| self.key(v)).collect::<Vec<_>>().join(","))
+            });
+            if let Some(v) = memo.as_ref().and_then(|k| self.type_memo.get(k)) {
+                return Ok(v.clone());
+            }
+            let mut ccx = Cx::comp();
+            ccx.ret_ty = ret_ty;
+            ccx.rt_depth = 0;
+            let body = self.block(&decl.body, &fenv, &mut ccx, Some(ret_ty)).map_err(|c| self.trace(c, f, span));
+            let result = match body {
+                Ok(_) if contains_return(&decl.body) => return Err(Ctrl::Err(q011(&decl))),
+                Ok(v) | Err(Ctrl::Return(v)) => v,
+                Err(Ctrl::Err(d)) => return Err(Ctrl::Err(d)),
+                Err(_) => return err(span, "`break` or `continue` escaped a function"),
+            };
+            let result = self.coerce(result, ret_ty, result_span(&decl.body))?;
+            if let Some(k) = memo {
+                let label = format!(
+                    "{}({})",
+                    f.name(),
+                    vals.iter().map(|(v, _, _)| self.display(v)).collect::<Vec<_>>().join(", ")
+                );
+                if let Val::Type(Ty::Struct(sid)) = &result
+                    && !self.structs[*sid as usize].named {
+                        self.structs[*sid as usize].name = label;
+                    }
+                self.type_memo.insert(k, result.clone());
+            }
+            return Ok(result);
+        }
+        if inline {
+            if cx.inline_depth > 64 {
+                return err(span, format!("inline expansion of `{}` is too deep (recursive inline fn?)", f.name()));
+            }
+            let saved = (cx.loop_depth, cx.ret, cx.ret_ty);
+            cx.loop_depth = 0;
+            cx.ret = RetKind::Inline;
+            cx.ret_ty = ret_ty;
+            cx.inline_depth += 1;
+            let result = self.block(&decl.body, &fenv, cx, Some(ret_ty)).map_err(|c| self.trace(c, f, span));
+            cx.inline_depth -= 1;
+            (cx.loop_depth, cx.ret, cx.ret_ty) = saved;
+            let v = result?;
+            return self.coerce(v, ret_ty, result_span(&decl.body));
+        }
+        self.call_df(f, vals, ret_ty, cx, span)
+    }
+
+    /// Note the call site on errors raised inside another file's function body.
+    fn trace(&self, c: Ctrl, f: &FuncVal, call: Span) -> Ctrl {
+        match c {
+            Ctrl::Err(mut d) if d.span.is_some_and(|s| s.file != call.file) => {
+                let (line, col) = self.sources.line_col(call);
+                let file = &self.sources.get(call.file).name;
+                d.call_sites.push(call);
+                Ctrl::Err(d.note(format!("in `{}`, called from {file}:{line}:{col}", f.name())))
+            }
+            c => c,
+        }
+    }
+
+    /// Emit a DiamondFire `Call Function` to a specialization of `f`.
+    fn call_df(&mut self, f: &Rc<FuncVal>, vals: Vec<(Val, Ty, bool)>, ret_ty: Ty, cx: &mut Cx, span: Span) -> R<Val> {
+        let comp_args: Vec<Option<Val>> = vals.iter().map(|(v, _, comp)| comp.then(|| v.clone())).collect();
+        let param_tys: Vec<Ty> = vals.iter().map(|(_, t, _)| *t).collect();
+        let name = self.specialize(f, comp_args, param_tys, ret_ty, span)?;
+        let ret_leaves = self.leaf_types_at(ret_ty, span)?;
+        let mut items = Vec::new();
+        let mut results = Vec::new();
+        for leaf in &ret_leaves {
+            let t = DfItem::line(cx.temp());
+            items.push(t.clone());
+            results.push(Val::rt(*leaf, t, false));
+        }
+        for (v, ty, comp) in vals {
+            if !comp {
+                self.flatten(v, ty, &mut items, cx, span)?;
+            }
+        }
+        if items.len() > 27 {
+            return err(span, format!("calling `{}` needs {} chest slots; DiamondFire allows 27", f.name(), items.len()));
+        }
+        cx.action(Action { data: Some(name), outputs: ret_leaves.len(), ..Action::new("call_func", "").with_args(items) });
+        Ok(self.rebuild(ret_ty, &mut results.into_iter()))
+    }
+
+    fn specialize(&mut self, f: &Rc<FuncVal>, comp_args: Vec<Option<Val>>, param_tys: Vec<Ty>, ret_ty: Ty, span: Span) -> R<String> {
+        let key = format!(
+            "{:?}|{}",
+            f.id(),
+            comp_args.iter().map(|a| a.as_ref().map(|v| self.key(v)).unwrap_or_default()).collect::<Vec<_>>().join(",")
+        );
+        if let Some(spec) = self.specs.get(&key) {
+            return Ok(spec.name.clone());
+        }
+        // Check the parameter layout now so errors point at the call.
+        for ((ty, comp), p) in param_tys.iter().zip(&comp_args).zip(&f.decl.params) {
+            if comp.is_none() {
+                self.leaf_types_at(*ty, p.ty.span)?;
+            }
+        }
+        self.leaf_types_at(ret_ty, span)?;
+        let base = f.name();
+        let mut name = base.clone();
+        let mut n = 1;
+        while !self.spec_names.insert(name.clone()) {
+            n += 1;
+            name = format!("{base} {n}");
+        }
+        self.specs.insert(key.clone(), Spec { name: name.clone(), func: f.clone(), comp_args, param_tys, ret_ty });
+        self.queue.push_back(key);
+        Ok(name)
+    }
+
+    // ---- builtins ----------------------------------------------------------
+
+    fn comp_str(&mut self, e: &Expr, env: &Env, what: &str) -> R<String> {
+        match self.expr(e, env, &mut Cx::comp(), Some(Ty::Str)).map_err(|c| stray(c, e.span))? {
+            Val::Str(s) => Ok(s.to_string()),
+            Val::Rt(_, Opd::Item { item: DfItem::Txt(s), .. }) => Ok(s),
+            _ => err(e.span, format!("{what} must be a string known at compile time")),
+        }
+    }
+
+    fn const_num(&mut self, v: Val) -> Option<f64> {
+        match v {
+            Val::Int(n) => n.to_string().parse().ok(),
+            Val::Float(f) => Some(f),
+            Val::Rt(_, Opd::Item { item: DfItem::Num(n), .. }) => n.parse().ok(),
+            _ => None,
+        }
+    }
+
+    fn builtin(&mut self, name: &Ident, args: &[Expr], env: &Env, cx: &mut Cx, span: Span, _want: Option<Ty>) -> R<Val> {
+        let arity = |n: usize| -> R<()> {
+            if args.len() == n { Ok(()) } else { err(span, format!("`@{}` takes {n} argument(s)", name.name)) }
+        };
+        match name.name.as_str() {
+            "import" => {
+                arity(1)?;
+                let path = self.comp_str(&args[0], env, "an import path")?;
+                self.import(&path, span)
+            }
+            "compile_error" => {
+                arity(1)?;
+                let msg = self.comp_str(&args[0], env, "the message")?;
+                err(span, msg)
+            }
+            "compile_log" => {
+                let mut parts = Vec::new();
+                for a in args {
+                    let v = self.expr(a, env, cx, None)?;
+                    parts.push(self.display(&v));
+                }
+                let (line, col) = self.sources.line_col(span);
+                eprintln!("[comp log {}:{line}:{col}] {}", self.sources.get(span.file).name, parts.join(" "));
+                Ok(Val::Unit)
+            }
+            "type_name" => {
+                arity(1)?;
+                let t = self.eval_type(&args[0], env)?;
+                Ok(Val::Str(self.ty_name(t).into()))
+            }
+            "read_file" => {
+                arity(1)?;
+                let path = self.comp_str(&args[0], env, "the path")?;
+                let base = self.sources.get(span.file).path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf));
+                let full = base.unwrap_or_default().join(&path);
+                std::fs::read_to_string(&full)
+                    .map(|s| Val::Str(s.into()))
+                    .map_err(|e| Ctrl::Err(Diag::error(span, format!("cannot read `{}`: {e}", full.display()))))
+            }
+            "env" => {
+                arity(1)?;
+                let key = self.comp_str(&args[0], env, "the variable name")?;
+                Ok(Val::Str(std::env::var(key).unwrap_or_default().into()))
+            }
+            "out" => err(span, "`@out(T)` is only valid as a `@dfir` argument"),
+            "var" => {
+                arity(3)?;
+                let ty = self.eval_type(&args[0], env)?;
+                if ty.df_kind().is_none() || ty == Ty::Bool {
+                    return err(args[0].span, format!("`{}` cannot be stored in a single DiamondFire variable", self.ty_name(ty)));
+                }
+                let var_name = match self.expr(&args[1], env, cx, Some(Ty::DfString))? {
+                    Val::Str(s) => s.to_string(),
+                    Val::Rt(_, Opd::Item { item: DfItem::Txt(t), .. }) => t,
+                    _ => return err(args[1].span, "a variable name must be text known at compile time (it may interpolate line variables)"),
+                };
+                let scope = match self.comp_str(&args[2], env, "the scope")?.as_str() {
+                    "line" => DfScope::Line,
+                    "local" => DfScope::Local,
+                    "game" => DfScope::Game,
+                    "save" => DfScope::Save,
+                    other => return err(args[2].span, format!("unknown variable scope `{other}`; use line, local, game, or save")),
+                };
+                Ok(Val::rt(ty, DfItem::Var { name: var_name, scope }, true))
+            }
+            "num" => {
+                arity(1)?;
+                let v = self.expr(&args[0], env, cx, None)?;
+                match v {
+                    Val::Int(n) => Ok(Val::rt(Ty::DfNum, DfItem::Num(n.to_string()), false)),
+                    Val::Float(f) => Ok(Val::rt(Ty::DfNum, DfItem::Num(fmt_num(f)), false)),
+                    v if self.ty_of(&v) == Ty::DfNum => Ok(v),
+                    other => {
+                        let t = self.ty_of(&other);
+                        err(args[0].span, format!("`@num` converts compile-time `i32` or `f64` values; found `{}`", self.ty_name(t)))
+                    }
+                }
+            }
+            "styled" => {
+                arity(1)?;
+                let v = self.expr(&args[0], env, cx, Some(Ty::DfString))?;
+                let v = self.coerce(v, Ty::DfString, args[0].span)?;
+                self.coerce(v, Ty::DfStyled, args[0].span)
+            }
+            "loc" => {
+                if !matches!(args.len(), 3 | 5) {
+                    return err(span, "`@loc` takes x, y, z and optionally pitch, yaw");
+                }
+                let mut vals = Vec::new();
+                for a in args {
+                    let v = self.expr(a, env, cx, Some(Ty::DfNum))?;
+                    vals.push(self.coerce(v, Ty::DfNum, a.span)?);
+                }
+                let nums: Vec<Option<f64>> = vals.iter().map(|v| self.const_num(v.clone())).collect();
+                if nums.iter().all(Option::is_some) {
+                    let n: Vec<f64> = nums.into_iter().map(Option::unwrap).collect();
+                    let (pitch, yaw) = if n.len() == 5 { (n[3], n[4]) } else { (0.0, 0.0) };
+                    return Ok(Val::rt(Ty::DfLocation, DfItem::Loc { x: n[0], y: n[1], z: n[2], pitch, yaw }, false));
+                }
+                if cx.comp {
+                    return err(span, "a location built from runtime numbers is created on DiamondFire");
+                }
+                let t = DfItem::line(cx.temp());
+                let mut items = vec![t.clone()];
+                for v in vals {
+                    items.push(self.item_of(v, cx, span)?.0);
+                }
+                cx.action(set_var("SetAllCoords", items).default_tags());
+                Ok(Val::rt(Ty::DfLocation, t, false))
+            }
+            "vec" => {
+                arity(3)?;
+                let mut n = Vec::new();
+                for a in args {
+                    let v = self.expr(a, env, cx, Some(Ty::DfNum))?;
+                    n.push(self.const_num(v).ok_or_else(|| Ctrl::Err(Diag::error(a.span, "`@vec` needs constant numbers")))?);
+                }
+                Ok(Val::rt(Ty::DfVector, DfItem::Vec { x: n[0], y: n[1], z: n[2] }, false))
+            }
+            "sound" => {
+                if !(1..=3).contains(&args.len()) {
+                    return err(span, "`@sound` takes an id and optionally pitch and volume");
+                }
+                let id = self.comp_str(&args[0], env, "a sound id")?;
+                let id = if id.contains(':') { id } else { format!("minecraft:{id}") };
+                if id.starts_with("minecraft:") && !dump().sound_exists(&id) {
+                    return err(args[0].span, format!("unknown sound `{id}` (not in the bundled action dump)"));
+                }
+                let mut extra = Vec::new();
+                for a in &args[1..] {
+                    let v = self.expr(a, env, cx, Some(Ty::DfNum))?;
+                    extra.push(self.const_num(v).ok_or_else(|| Ctrl::Err(Diag::error(a.span, "pitch and volume must be constant numbers")))?);
+                }
+                Ok(Val::rt(
+                    Ty::DfSound,
+                    DfItem::Snd { id, pitch: extra.first().copied().unwrap_or(1.0), vol: extra.get(1).copied().unwrap_or(1.0) },
+                    false,
+                ))
+            }
+            "item" => {
+                if !(1..=2).contains(&args.len()) {
+                    return err(span, "`@item` takes an id and optionally a count");
+                }
+                let id = self.comp_str(&args[0], env, "an item id")?;
+                let id = if id.contains(':') { id } else { format!("minecraft:{id}") };
+                let count = match args.get(1) {
+                    Some(a) => {
+                        let v = self.expr(a, env, cx, None)?;
+                        self.const_num(v).ok_or_else(|| Ctrl::Err(Diag::error(a.span, "the count must be a constant")))? as i64
+                    }
+                    None => 1,
+                };
+                if !(1..=99).contains(&count) {
+                    return err(span, "an item count must be between 1 and 99");
+                }
+                Ok(Val::rt(Ty::DfItem, DfItem::Item(format!("{{count:{count},id:\"{id}\"}}")), false))
+            }
+            "reinterpret" => {
+                arity(2)?;
+                let ty = self.eval_type(&args[0], env)?;
+                let v = self.expr(&args[1], env, cx, None)?;
+                let leaves = self.leaf_types_at(ty, args[0].span)?;
+                match (v, leaves.as_slice()) {
+                    (Val::Rt(_, opd), [_]) => {
+                        let leaf = leaves[0];
+                        Ok(self.rebuild(ty, &mut std::iter::once(Val::Rt(leaf, opd))))
+                    }
+                    _ => err(span, "`@reinterpret` converts one runtime item into a type with one runtime field"),
+                }
+            }
+            other => err(name.span, format!("unknown built-in `@{other}`")),
+        }
+    }
+
+    fn builtin_method(&mut self, name: &'static str, recv: Val, args: &[Expr], env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
+        match name {
+            "DfList" => {
+                if args.len() != 1 {
+                    return err(span, "`DfList` takes one element type");
+                }
+                let elem = self.eval_type(&args[0], env)?;
+                Ok(Val::Type(self.list_ty(elem)))
+            }
+            "variant" => {
+                let Val::Union(ty, idx, _) = recv else { unreachable!() };
+                if args.len() != 1 {
+                    return err(span, "a union constructor takes one payload");
+                }
+                self.construct_variant(ty, idx, Some(&args[0]), env, cx, span)
+            }
+            "handle" | "export" => {
+                if !cx.comp {
+                    return err(span, "registration happens during compilation");
+                }
+                if args.len() != 1 {
+                    return err(span, format!("`{name}` takes one function"));
+                }
+                let Val::Func(f) = self.expr(&args[0], env, cx, None)? else {
+                    return err(args[0].span, format!("`{name}` expects a function"));
+                };
+                if f.decl.comp_only {
+                    return err(args[0].span, "a compile-time-only `comp fn` cannot run on DiamondFire");
+                }
+                if name == "export" {
+                    let fenv = f.env.child();
+                    let mut tys = Vec::new();
+                    for p in &f.decl.params {
+                        if p.comp {
+                            return err(p.name.span, "an exported function cannot have `comp` parameters");
+                        }
+                        tys.push(self.eval_type(&p.ty, &fenv)?);
+                    }
+                    let ret = match &f.decl.ret {
+                        Some(t) => self.eval_type(t, &fenv)?,
+                        None => Ty::Unit,
+                    };
+                    let n = tys.len();
+                    self.specialize(&f, vec![None; n], tys, ret, span)?;
+                    return Ok(Val::Unit);
+                }
+                self.register_handler(f, args[0].span)?;
+                Ok(Val::Unit)
+            }
+            _ => err(span, format!("unknown built-in method `{name}`")),
+        }
+    }
+
+    fn register_handler(&mut self, f: Rc<FuncVal>, span: Span) -> R<()> {
+        let [param] = f.decl.params.as_slice() else {
+            return err(span, format!("handler `{}` must take exactly one event parameter, such as `e: df.Join`", f.name()));
+        };
+        let fenv = f.env.child();
+        let ty = self.eval_type(&param.ty, &fenv)?;
+        let Ty::Struct(sid) = ty else {
+            return err(param.ty.span, format!("`{}` is not a DiamondFire event type", self.ty_name(ty)));
+        };
+        let has = |c: &Self, n: &str| c.structs[sid as usize].decls.contains_key(n);
+        if !has(self, "df_event") || !has(self, "df_block") {
+            return err(param.ty.span, format!("`{}` is not a DiamondFire event type (it lacks `df_event`/`df_block`)", self.ty_name(ty)));
+        }
+        let event = match self.struct_decl(sid, "df_event", span)? {
+            Val::Str(s) => s.to_string(),
+            _ => return err(param.ty.span, "`df_event` must be a `str`"),
+        };
+        let block = match self.struct_decl(sid, "df_block", span)? {
+            Val::Str(s) => s.to_string(),
+            _ => return err(param.ty.span, "`df_block` must be a `str`"),
+        };
+        let Some(spec) = dump().action(&block, &event) else {
+            return err(param.ty.span, format!("DiamondFire has no `{block}` event named `{event}`"));
+        };
+        if f.decl.ret.is_some() {
+            return err(span, "an event handler must return unit");
+        }
+        let key = (block.clone(), spec.name.clone());
+        self.handlers
+            .entry(key)
+            .or_insert_with(|| Handler { block, event: spec.name.clone(), funcs: Vec::new() })
+            .funcs
+            .push((f, ty));
+        Ok(())
+    }
+
+    // ---- @dfir -------------------------------------------------------------
+
+    fn dfir(&mut self, d: &DfirExpr, env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
+        if cx.comp {
+            return err(span, "`@dfir` emits DiamondFire code; it cannot run during compilation");
+        }
+        let block = d.block.name.as_str();
+        let dump = dump();
+        if block == "game_value" {
+            let Some(spec) = dump.game_value(&d.action) else {
+                return err(span, format!("unknown game value `{}`", d.action));
+            };
+            let ty = match spec.return_type.as_str() {
+                "NUMBER" => Ty::DfNum,
+                "TEXT" => Ty::DfString,
+                "COMPONENT" => Ty::DfStyled,
+                "LOCATION" => Ty::DfLocation,
+                "VECTOR" => Ty::DfVector,
+                "ITEM" => Ty::DfItem,
+                "LIST" => {
+                    let any = Ty::DfString;
+                    self.list_ty(any)
+                }
+                other => return err(span, format!("game values returning `{other}` are not supported yet")),
+            };
+            let target = d.target.clone().unwrap_or_else(|| "Default".into());
+            return Ok(Val::rt(ty, DfItem::GVal { name: spec.name.clone(), target }, true));
+        }
+        if !dump.has_block(block) {
+            return err(d.block.span, format!("unknown DiamondFire block `{block}`"));
+        }
+        let Some(spec) = dump.action(block, &d.action) else {
+            let hint = dump.closest_action(block, &d.action).map(|s| format!(" (did you mean `{s}`?)")).unwrap_or_default();
+            return err(span, format!("`{block}` has no action `{}`{hint}", d.action));
+        };
+        if spec.legacy {
+            let mut w = Diag::warning(span, format!("`{block} {}` is a legacy action", d.action));
+            if let Some(r) = &spec.replacement {
+                w = w.note(format!("DiamondFire suggests `{r}` instead"));
+            }
+            self.warnings.push(w);
+        }
+        let mut items = Vec::new();
+        let mut kinds = Vec::new();
+        let mut out = None;
+        for a in &d.args {
+            if let ExprKind::Builtin(b, bargs) = &a.kind
+                && b.name == "out" {
+                    if bargs.len() != 1 || out.is_some() {
+                        return err(a.span, "use one `@out(Type)` per action");
+                    }
+                    let ty = self.eval_type(&bargs[0], env)?;
+                    let Some(kind) = ty.df_kind() else {
+                        return err(bargs[0].span, format!("`{}` is not a single DiamondFire value", self.ty_name(ty)));
+                    };
+                    let t = DfItem::line(cx.temp());
+                    items.push(t.clone());
+                    kinds.push((kind.to_owned(), true));
+                    out = Some(Val::rt(ty, t, false));
+                    continue;
+                }
+            let v = self.expr(a, env, cx, None)?;
+            let (item, kind, place) = self.item_of(v, cx, a.span)?;
+            items.push(item);
+            kinds.push((kind.to_owned(), place));
+        }
+        if let Err(msg) = check_args(spec, &kinds) {
+            return err(span, format!("`{block} {}` arguments: {msg}", d.action));
+        }
+        let mut tags = Vec::new();
+        for (name, option, tspan) in &d.tags {
+            let Some(tag) = spec.tags.iter().find(|t| &t.name == name) else {
+                let known: Vec<_> = spec.tags.iter().map(|t| format!("\"{}\"", t.name)).collect();
+                return err(*tspan, format!("`{}` has no tag \"{name}\" (tags: {})", d.action, if known.is_empty() { "none".into() } else { known.join(", ") }));
+            };
+            if !tag.options.contains(option) {
+                return err(*tspan, format!("tag \"{name}\" has no option \"{option}\" (options: {})", tag.options.join(", ")));
+            }
+            tags.push((tag.name.clone(), option.clone(), tag.slot));
+        }
+        let missing: Vec<_> = spec.tags.iter().filter(|t| !tags.iter().any(|(n, _, _)| *n == t.name)).collect();
+        if !missing.is_empty() {
+            if !d.default_tags {
+                return err(
+                    span,
+                    format!(
+                        "`{}` has tags without values: {}; add `tags(..default)`",
+                        d.action,
+                        missing.iter().map(|t| format!("\"{}\"", t.name)).collect::<Vec<_>>().join(", ")
+                    ),
+                );
+            }
+            for t in missing {
+                tags.push((t.name.clone(), t.default.clone(), t.slot));
+            }
+        }
+        let action = Action {
+            block: block.to_owned(),
+            action: spec.name.clone(),
+            target: d.target.clone(),
+            negated: d.negated,
+            args: items,
+            tags,
+            data: None,
+            outputs: 0,
+        };
+        if block.starts_with("if_") {
+            if out.is_some() {
+                return err(span, "a condition cannot have `@out`");
+            }
+            return Ok(Val::Rt(Ty::Bool, Opd::Cond(Box::new(action))));
+        }
+        if matches!(block, "repeat" | "else" | "func" | "call_func" | "process" | "start_process" | "event" | "game_event" | "entity_event") {
+            return err(d.block.span, format!("`@dfir {block}` is not supported; use flang control flow and functions"));
+        }
+        cx.action(action);
+        Ok(out.unwrap_or(Val::Unit))
+    }
+
+    // ---- build entry and lowering -----------------------------------------
+
+    /// Run the root's `comp build = comp fn(ctx: BuildContext)` for DiamondFire.
+    pub fn run_build(&mut self, root: Ty) -> Result<(), Diag> {
+        let Ty::Struct(sid) = root else { unreachable!() };
+        let Some(item) = self.structs[sid as usize].decls.get("build").cloned() else {
+            return Err(Diag::global("the root file has no `comp build = comp fn(ctx: BuildContext) { ... }` entry (Question 065)"));
+        };
+        let span = item.name().span;
+        let f = match self.struct_decl(sid, "build", span) {
+            Ok(Val::Func(f)) => f,
+            Ok(_) => return Err(Diag::error(span, "`build` must be a function")),
+            Err(c) => return Err(stray_diag(c, span)),
+        };
+        if !f.decl.comp_only {
+            return Err(Diag::error(span, "`build` must be a compile-time-only `comp fn`"));
+        }
+        let fenv = f.env.child();
+        match f.decl.params.as_slice() {
+            [] => {}
+            [p] => {
+                let ty = self.eval_type(&p.ty, &fenv).map_err(|c| stray_diag(c, span))?;
+                if ty != self.build_context {
+                    return Err(Diag::error(p.ty.span, "the build parameter must be a `BuildContext`"));
+                }
+                let ctx = Val::Union(self.build_context, 0, Some(Box::new(Val::DfTarget)));
+                fenv.define_at(&p.name.name, Binding::Val(ctx), p.name.span);
+            }
+            _ => return Err(Diag::error(span, "`build` takes one `BuildContext` parameter")),
+        }
+        let mut cx = Cx::comp();
+        match self.block(&f.decl.body, &fenv, &mut cx, None) {
+            Ok(_) | Err(Ctrl::Return(_)) => Ok(()),
+            Err(c) => Err(stray_diag(c, span)),
+        }
+    }
+
+    /// Type-check runtime functions of user files that `build` did not reach,
+    /// so the editor reports their errors too. Returns every error found.
+    pub fn check_unreached(&mut self, std_file: Option<crate::source::FileId>) -> Vec<Diag> {
+        self.in_progress.clear();
+        let mut diags = Vec::new();
+        let reached: HashSet<(usize, usize)> = self.specs.values().map(|s| s.func.id()).collect();
+        let files: Vec<u32> = (0..self.structs.len() as u32)
+            .filter(|&sid| {
+                let info = &self.structs[sid as usize];
+                info.is_file && info.decls.values().next().is_none_or(|i| Some(i.name().span.file) != std_file)
+            })
+            .collect();
+        for sid in files {
+            let names: Vec<(String, Span)> =
+                self.structs[sid as usize].decls.iter().map(|(k, v)| (k.clone(), v.name().span)).collect();
+            for (name, span) in names {
+                let v = match self.struct_decl(sid, &name, span) {
+                    Ok(v) => v,
+                    Err(c) => {
+                        diags.push(stray_diag(c, span));
+                        continue;
+                    }
+                };
+                let Val::Func(f) = v else { continue };
+                let decl = f.decl.clone();
+                if decl.comp_only || decl.inline || decl.params.iter().any(|p| p.comp) || reached.contains(&f.id()) {
+                    continue;
+                }
+                let fenv = f.env.child();
+                let tys: Result<Vec<Ty>, Ctrl> = decl.params.iter().map(|p| self.eval_type(&p.ty, &fenv)).collect();
+                let ret: Result<Ty, Ctrl> = match &decl.ret {
+                    Some(r) => self.eval_type(r, &fenv),
+                    None => Ok(Ty::Unit),
+                };
+                let result = tys.and_then(|tys| {
+                    let ret = ret?;
+                    self.specialize(&f, vec![None; tys.len()], tys, ret, decl.span)
+                });
+                if let Err(c) = result {
+                    diags.push(stray_diag(c, decl.span));
+                    continue;
+                }
+                while let Some(key) = self.queue.pop_front() {
+                    let spec = self.specs[&key].clone();
+                    if let Err(d) = self.lower_spec(spec) {
+                        diags.push(d);
+                        self.queue.clear();
+                    }
+                    if self.completion.is_some() {
+                        return diags;
+                    }
+                }
+            }
+        }
+        diags
+    }
+
+    pub fn lower(&mut self) -> Result<(), Diag> {
+        let handlers: Vec<_> = self.handlers.values().map(|h| (h.block.clone(), h.event.clone(), h.funcs.clone())).collect();
+        for (block, event, funcs) in handlers {
+            let mut cx = Cx::rt(RetKind::EventRoot);
+            for (f, ty) in funcs {
+                let fenv = f.env.child();
+                fenv.define_at(&f.decl.params[0].name.name, Binding::Val(Val::Struct(ty, Rc::new(Vec::new()))), f.decl.params[0].name.span);
+                cx.push();
+                let v = self.block(&f.decl.body, &fenv, &mut cx, Some(Ty::Unit)).map_err(|c| stray_diag(c, f.decl.span))?;
+                let ops = cx.pop();
+                if !matches!(self.ty_of(&v), Ty::Unit | Ty::Never) {
+                    return Err(Diag::error(f.decl.span, "an event handler must produce unit"));
+                }
+                cx.ops.last_mut().unwrap().extend(ops);
+            }
+            let ops = cx.pop();
+            self.lines.push(Line {
+                name: event.trim().to_owned(),
+                kind: LineKind::Event,
+                header: Action::new(&block, &event).default_tags(),
+                ops,
+                default_is_player: block == "event",
+            });
+        }
+        while let Some(key) = self.queue.pop_front() {
+            let spec = self.specs[&key].clone();
+            self.lower_spec(spec)?;
+        }
+        Ok(())
+    }
+
+    fn lower_spec(&mut self, spec: Spec) -> Result<(), Diag> {
+        let decl = spec.func.decl.clone();
+        let fenv = spec.func.env.child();
+        let mut cx = Cx::rt(RetKind::Function);
+        let mut header = Vec::new();
+        let ret_leaves = self.leaf_types_at(spec.ret_ty, decl.span).map_err(|c| stray_diag(c, decl.span))?;
+        for (i, _) in ret_leaves.iter().enumerate() {
+            let name = format!("~r{i}");
+            cx.names.insert(name.clone());
+            header.push(DfItem::Param { name: name.clone(), ty: "var", optional: false });
+            cx.ret_slots.push(DfItem::line(name));
+        }
+        cx.ret_ty = spec.ret_ty;
+        for ((p, ty), comp) in decl.params.iter().zip(&spec.param_tys).zip(&spec.comp_args) {
+            if let Some(v) = comp {
+                fenv.define_at(&p.name.name, Binding::Val(v.clone()), p.name.span);
+                continue;
+            }
+            let leaves = self.leaf_types_at(*ty, p.ty.span).map_err(|c| stray_diag(c, p.ty.span))?;
+            let paths = self.leaf_paths(*ty, &p.name.name);
+            let mut vals = Vec::new();
+            for (leaf, path) in leaves.into_iter().zip(paths) {
+                cx.names.insert(path.clone());
+                header.push(DfItem::Param { name: path.clone(), ty: leaf.df_kind().unwrap(), optional: false });
+                vals.push(Val::rt(leaf, DfItem::line(path), false));
+            }
+            let v = self.rebuild(*ty, &mut vals.into_iter());
+            fenv.define_at(&p.name.name, Binding::Val(v), p.name.span);
+        }
+        if header.len() > 27 {
+            return Err(Diag::error(decl.span, format!("`{}` needs {} chest slots; DiamondFire allows 27", spec.name, header.len())));
+        }
+        let v = self.block(&decl.body, &fenv, &mut cx, Some(spec.ret_ty)).map_err(|c| stray_diag(c, decl.span))?;
+        if !matches!(v, Val::Never) && contains_return(&decl.body) {
+            return Err(q011(&decl));
+        }
+        if !matches!(v, Val::Never) {
+            let v = self.coerce(v, spec.ret_ty, result_span(&decl.body)).map_err(|c| stray_diag(c, decl.span))?;
+            let mut items = Vec::new();
+            self.flatten(v, spec.ret_ty, &mut items, &mut cx, decl.span).map_err(|c| stray_diag(c, decl.span))?;
+            for (slot, item) in cx.ret_slots.clone().into_iter().zip(items) {
+                cx.action(set_var("=", vec![slot, item]));
+            }
+        }
+        let ops = cx.pop();
+        self.lines.push(Line {
+            name: spec.name.clone(),
+            kind: LineKind::Function,
+            header: Action { data: Some(spec.name.clone()), ..Action::new("func", "").with_args(header) },
+            ops,
+            default_is_player: false,
+        });
+        Ok(())
+    }
+}
+
+// ---- helpers -----------------------------------------------------------------
+
+pub fn set_var(action: &str, args: Vec<DfItem>) -> Action {
+    Action::new("set_var", action).with_args(args)
+}
+
+/// An action whose exact (possibly padded) sign name comes from the dump.
+fn exact_action(block: &str, name: &str) -> Action {
+    let spec = dump().action(block, name).unwrap_or_else(|| panic!("action dump lacks {block} {name}"));
+    Action::new(block, &spec.name).default_tags()
+}
+
+fn fmt_num(f: f64) -> String {
+    if f.fract() == 0.0 && f.abs() < 1e15 { format!("{}", f as i64) } else { format!("{f}") }
+}
+
+fn q011(decl: &FnDecl) -> Diag {
+    Diag::error(result_span(&decl.body), format!("`{}` uses `return`, so every path that completes it must `return` too", decl.name.as_deref().unwrap_or("fn")))
+        .note("Question 011: a final expression alone is insufficient once a function returns early")
+}
+
+/// Does `b` contain a `return` for its own function (ignoring nested fns)?
+fn contains_return(b: &Block) -> bool {
+    fn expr(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Return(_) => true,
+            ExprKind::Fn(_) | ExprKind::StructType(_) | ExprKind::UnionType(_) => false,
+            ExprKind::Field(x, _) | ExprKind::Unary(_, x) => expr(x),
+            ExprKind::Call(f, args) => expr(f) || args.iter().any(expr),
+            ExprKind::StructLit(p, fields) => expr(p) || fields.iter().any(|(_, v)| expr(v)),
+            ExprKind::Variant(_, p) => p.as_deref().is_some_and(expr),
+            ExprKind::Binary(_, l, r) => expr(l) || expr(r),
+            ExprKind::If { cond, then, otherwise, .. } => expr(cond) || block(then) || otherwise.as_deref().is_some_and(expr),
+            ExprKind::While { cond, body } => expr(cond) || block(body),
+            ExprKind::For { iter, body, .. } => {
+                (match iter {
+                    ForIter::Range(a, b) => expr(a) || expr(b),
+                    ForIter::Expr(x) => expr(x),
+                }) || block(body)
+            }
+            ExprKind::Match { scrutinee, arms } => expr(scrutinee) || arms.iter().any(|a| expr(&a.body)),
+            ExprKind::Block(b) => block(b),
+            ExprKind::Break(v) => v.as_deref().is_some_and(expr),
+            ExprKind::Builtin(_, args) => args.iter().any(expr),
+            ExprKind::Dfir(d) => d.args.iter().any(expr),
+            ExprKind::Str(parts) => parts.iter().any(|p| matches!(p, StrPart::Expr(x) if expr(x))),
+            _ => false,
+        }
+    }
+    fn block(b: &Block) -> bool {
+        b.stmts.iter().any(|s| match s {
+            Stmt::Let { value, .. } => expr(value),
+            Stmt::Expr(e) | Stmt::Discard(e) => expr(e),
+            Stmt::Assign { target, value, .. } => expr(target) || expr(value),
+        }) || b.tail.as_deref().is_some_and(expr)
+    }
+    block(b)
+}
+
+fn result_span(b: &Block) -> Span {
+    b.tail.as_ref().map_or(b.span, |t| t.span)
+}
+
+fn is_num_literal(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) => true,
+        ExprKind::Unary(UnOp::Neg, x) => is_num_literal(x),
+        _ => false,
+    }
+}
+
+fn op_is_equality(op: BinOp) -> bool {
+    matches!(op, BinOp::Eq | BinOp::Ne)
+}
+
+fn mark_volatile(v: Val) -> Val {
+    match v {
+        Val::Rt(t, Opd::Item { item, .. }) => Val::rt(t, item, true),
+        Val::Struct(t, fields) => Val::Struct(t, Rc::new(fields.iter().cloned().map(mark_volatile).collect())),
+        other => other,
+    }
+}
+
+fn field_index(c: &Compiler, v: &Val, field: &Ident) -> R<usize> {
+    let Val::Struct(Ty::Struct(sid), _) = v else {
+        let t = c.ty_of(v);
+        return err(field.span, format!("`{}` has no field `{}`", c.ty_name(t), field.name));
+    };
+    c.structs[*sid as usize]
+        .fields
+        .iter()
+        .position(|f| f.0 == field.name)
+        .ok_or_else(|| Ctrl::Err(Diag::error(field.span, format!("`{}` has no field `{}`", c.structs[*sid as usize].name, field.name))))
+}
+
+fn project(v: &Val, path: &[Ident], c: &Compiler) -> R<Val> {
+    let mut cur = v.clone();
+    for field in path {
+        let i = field_index(c, &cur, field)?;
+        let Val::Struct(_, fields) = &cur else { unreachable!() };
+        cur = fields[i].clone();
+    }
+    Ok(cur)
+}
+
+fn replace_path(v: &Val, path: &[Ident], new: Val, c: &Compiler) -> R<Val> {
+    let Some((first, rest)) = path.split_first() else {
+        return Ok(new);
+    };
+    let i = field_index(c, v, first)?;
+    let Val::Struct(t, fields) = v else { unreachable!() };
+    let mut fields = (**fields).clone();
+    fields[i] = replace_path(&fields[i], rest, new, c)?;
+    Ok(Val::Struct(*t, Rc::new(fields)))
+}
+
+fn stray(c: Ctrl, span: Span) -> Ctrl {
+    Ctrl::Err(stray_diag(c, span))
+}
+
+fn stray_diag(c: Ctrl, span: Span) -> Diag {
+    match c {
+        Ctrl::Err(d) => d,
+        Ctrl::Break(_) => Diag::error(span, "`break` outside of a loop"),
+        Ctrl::Continue => Diag::error(span, "`continue` outside of a loop"),
+        Ctrl::Return(_) => Diag::error(span, "`return` outside of a function"),
+    }
+}

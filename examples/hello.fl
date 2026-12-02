@@ -1,0 +1,13 @@
+comp df = @import("df");
+
+fn on_join(e: df.Join) {
+    let p = e.player();
+    p.send("<green>Welcome, {p.name()}!");
+}
+
+comp build = comp fn(ctx: BuildContext) {
+    match ctx {
+        .DiamondFire(plot) => plot.handle(on_join),
+        _ => {}
+    }
+}

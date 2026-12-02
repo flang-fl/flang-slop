@@ -1,0 +1,726 @@
+// flang DiamondFire standard library (MVP; every name is provisional).
+//
+// Import it with `comp df = @import("df");`. The library is ordinary flang:
+// it wraps DiamondFire actions through the low-level `@dfir` form
+// (Question 069). Most functions are `inline fn`, so they expand into the
+// caller's code line instead of becoming separate DF functions.
+
+// ---- conversions and constructors -----------------------------------------
+
+// Explicit ordinary-number to DfNum conversion (Question 036).
+inline fn num(comp value: i32) -> DfNum { @num(value) }
+
+// A plot-relative location. Constant arguments build a location item;
+// runtime arguments emit Set Variable `SetAllCoords`.
+inline fn loc(x: DfNum, y: DfNum, z: DfNum) -> DfLocation { @loc(x, y, z) }
+inline fn loc_facing(x: DfNum, y: DfNum, z: DfNum, pitch: DfNum, yaw: DfNum) -> DfLocation {
+    @loc(x, y, z, pitch, yaw)
+}
+inline fn vec(comp x: f64, comp y: f64, comp z: f64) -> DfVector { @vec(x, y, z) }
+
+// A built-in Minecraft sound, checked against the action dump.
+inline fn sound(comp id: str) -> DfSound { @sound(id) }
+inline fn sound_pitched(comp id: str, comp pitch: f64, comp volume: f64) -> DfSound { @sound(id, pitch, volume) }
+
+inline fn item(comp id: str) -> DfItem { @item(id) }
+inline fn items(comp id: str, comp count: i32) -> DfItem { @item(id, count) }
+
+// MiniMessage-styled text from plain text.
+inline fn styled(text: DfString) -> DfStyled { @styled(text) }
+
+// ---- selection --------------------------------------------------------------
+
+inline fn reset_selection() { @dfir select_obj "Reset"; }
+
+// ---- players ----------------------------------------------------------------
+
+// A player, identified by UUID (Question 070). Each action selects the
+// player, acts, and resets the selection; the compiler drops redundant
+// selections.
+comp Player = struct {
+    uuid: DfString,
+
+    inline fn select(self: Player) { @dfir select_obj "PlayerName" args(self.uuid); }
+
+    inline fn send(self: Player, message: DfStyled) {
+        self.select();
+        @dfir player_action "SendMessage" args(message) tags(..default);
+        reset_selection();
+    }
+    inline fn action_bar(self: Player, message: DfStyled) {
+        self.select();
+        @dfir player_action "ActionBar" args(message) tags(..default);
+        reset_selection();
+    }
+    inline fn title(self: Player, title: DfStyled, subtitle: DfStyled) {
+        self.select();
+        @dfir player_action "SendTitle" args(title, subtitle);
+        reset_selection();
+    }
+    inline fn teleport(self: Player, to: DfLocation) {
+        self.select();
+        @dfir player_action "Teleport" args(to) tags(..default);
+        reset_selection();
+    }
+    inline fn play_sound(self: Player, sound: DfSound) {
+        self.select();
+        @dfir player_action "PlaySound" args(sound) tags(..default);
+        reset_selection();
+    }
+    inline fn give(self: Player, item: DfItem) {
+        self.select();
+        @dfir player_action "GiveItems" args(item);
+        reset_selection();
+    }
+    inline fn clear_inventory(self: Player) {
+        self.select();
+        @dfir player_action "ClearInv" tags(..default);
+        reset_selection();
+    }
+    inline fn heal(self: Player, amount: DfNum) {
+        self.select();
+        @dfir player_action "Heal" args(amount);
+        reset_selection();
+    }
+    inline fn damage(self: Player, amount: DfNum) {
+        self.select();
+        @dfir player_action "Damage" args(amount) tags(..default);
+        reset_selection();
+    }
+    inline fn set_health(self: Player, health: DfNum) {
+        self.select();
+        @dfir player_action "SetHealth" args(health);
+        reset_selection();
+    }
+    inline fn launch_up(self: Player, power: DfNum) {
+        self.select();
+        @dfir player_action "LaunchUp" args(power) tags(..default);
+        reset_selection();
+    }
+
+    inline fn health(self: Player) -> DfNum {
+        self.select();
+        let value = @dfir game_value "Current Health" target "Selection";
+        reset_selection();
+        value
+    }
+    inline fn name(self: Player) -> DfStyled {
+        self.select();
+        let value = @dfir game_value "Name" target "Selection";
+        reset_selection();
+        value
+    }
+    inline fn location(self: Player) -> DfLocation {
+        self.select();
+        let value = @dfir game_value "Location" target "Selection";
+        reset_selection();
+        value
+    }
+    inline fn is_sneaking(self: Player) -> bool {
+        self.select();
+        let value = @dfir if_player "IsSneaking" target "Selection";
+        reset_selection();
+        value
+    }
+    inline fn is_grounded(self: Player) -> bool {
+        self.select();
+        let value = @dfir if_player "IsGrounded" target "Selection";
+        reset_selection();
+        value
+    }
+}
+
+// Every player on the plot, through the All Players selection.
+comp Everyone = struct {
+    inline fn select(self: Everyone) { @dfir select_obj "AllPlayers"; }
+    inline fn send(self: Everyone, message: DfStyled) {
+        self.select();
+        @dfir player_action "SendMessage" args(message) tags(..default);
+        reset_selection();
+    }
+    inline fn action_bar(self: Everyone, message: DfStyled) {
+        self.select();
+        @dfir player_action "ActionBar" args(message) tags(..default);
+        reset_selection();
+    }
+    inline fn title(self: Everyone, title: DfStyled, subtitle: DfStyled) {
+        self.select();
+        @dfir player_action "SendTitle" args(title, subtitle);
+        reset_selection();
+    }
+    inline fn teleport(self: Everyone, to: DfLocation) {
+        self.select();
+        @dfir player_action "Teleport" args(to) tags(..default);
+        reset_selection();
+    }
+    inline fn play_sound(self: Everyone, sound: DfSound) {
+        self.select();
+        @dfir player_action "PlaySound" args(sound) tags(..default);
+        reset_selection();
+    }
+}
+
+inline fn everyone() -> Everyone { Everyone {} }
+
+// Players currently on the plot, for `for p in df.players() { ... }`.
+inline fn players() -> DfList(Player) {
+    @reinterpret(DfList(Player), @dfir game_value "Plot Player UUIDs")
+}
+
+inline fn player_count() -> DfNum { @dfir game_value "Player Count" }
+
+// ---- game -------------------------------------------------------------------
+
+inline fn broadcast(message: DfStyled) { everyone().send(message); }
+
+inline fn wait(ticks: DfNum) { @dfir control "Wait" args(ticks) tags(..default); }
+inline fn wait_seconds(seconds: DfNum) {
+    @dfir control "Wait" args(seconds) tags("Time Unit" = "Seconds");
+}
+
+// A random whole number between `min` and `max`, inclusive.
+inline fn random(min: DfNum, max: DfNum) -> DfNum {
+    @dfir set_var "RandomNumber" args(@out(DfNum), min, max) tags(..default)
+}
+
+inline fn timestamp() -> DfNum { @dfir game_value "Timestamp" }
+
+// Print to the plot's debug log (Question 063's debug channel, provisionally).
+inline fn debug(message: DfStyled) { @dfir control "PrintDebug" args(message); }
+
+// ---- storage handles (Question 071) -----------------------------------------
+//
+// Typed handles over DiamondFire variables. Declare them as file-level
+// compile-time bindings:
+//
+//     comp round = df.Game(DfNum) { name = "round" };
+//     comp best = df.Saved(DfNum) { name = "best" };
+//     comp coins = df.PerPlayer(DfNum) { name = "coins", saved = true };
+//
+// `add` and `sub` are single DiamondFire actions.
+
+comp Game = comp fn(comp T: type) -> type {
+    struct {
+        name: str,
+        inline fn get(comp self: Self) -> T { @var(T, self.name, "game") }
+        inline fn set(comp self: Self, value: T) { @var(T, self.name, "game") = value; }
+        inline fn add(comp self: Self, amount: DfNum) {
+            @dfir set_var "+=" args(@var(T, self.name, "game"), amount);
+        }
+        inline fn sub(comp self: Self, amount: DfNum) {
+            @dfir set_var "-=" args(@var(T, self.name, "game"), amount);
+        }
+    }
+}
+
+comp Saved = comp fn(comp T: type) -> type {
+    struct {
+        name: str,
+        inline fn get(comp self: Self) -> T { @var(T, self.name, "save") }
+        inline fn set(comp self: Self, value: T) { @var(T, self.name, "save") = value; }
+        inline fn add(comp self: Self, amount: DfNum) {
+            @dfir set_var "+=" args(@var(T, self.name, "save"), amount);
+        }
+        inline fn sub(comp self: Self, amount: DfNum) {
+            @dfir set_var "-=" args(@var(T, self.name, "save"), amount);
+        }
+    }
+}
+
+// One variable per player, named `<uuid>/<name>`.
+comp PerPlayer = comp fn(comp T: type) -> type {
+    struct {
+        name: str,
+        saved: bool,
+        inline fn scope(comp self: Self) -> str { if self.saved { "save" } else { "game" } }
+        inline fn get(comp self: Self, player: Player) -> T {
+            @var(T, "{player.uuid}/{self.name}", self.scope())
+        }
+        inline fn set(comp self: Self, player: Player, value: T) {
+            @var(T, "{player.uuid}/{self.name}", self.scope()) = value;
+        }
+        inline fn add(comp self: Self, player: Player, amount: DfNum) {
+            @dfir set_var "+=" args(@var(T, "{player.uuid}/{self.name}", self.scope()), amount);
+        }
+        inline fn sub(comp self: Self, player: Player, amount: DfNum) {
+            @dfir set_var "-=" args(@var(T, "{player.uuid}/{self.name}", self.scope()), amount);
+        }
+    }
+}
+
+// ---- events (Question 072) --------------------------------------------------
+//
+// Each DiamondFire event is a zero-sized struct type. A handler's parameter
+// type selects its event:
+//
+//     fn on_join(e: df.Join) { e.player().send("Welcome!"); }
+//     comp build = comp fn(ctx: BuildContext) {
+//         match ctx { .DiamondFire(plot) => plot.handle(on_join), _ => {} }
+//     }
+
+comp PlayerEvent = comp fn(comp name: str, comp cancellable: bool) -> type {
+    struct {
+        comp df_block = "event";
+        comp df_event = name;
+
+        // The player the event happened to.
+        inline fn player(self: Self) -> Player {
+            Player { uuid = @dfir game_value "UUID" target "Default" }
+        }
+        inline fn cancel(self: Self) {
+            @if !cancellable { @compile_error("the {name} event cannot be cancelled"); }
+            @dfir game_action "CancelEvent";
+        }
+    }
+}
+
+comp GameEvent = comp fn(comp name: str, comp cancellable: bool) -> type {
+    struct {
+        comp df_block = "game_event";
+        comp df_event = name;
+
+        inline fn cancel(self: Self) {
+            @if !cancellable { @compile_error("the {name} event cannot be cancelled"); }
+            @dfir game_action "CancelEvent";
+        }
+    }
+}
+// Generated by scripts/gen_df_events.py from actiondump.json; do not edit.
+
+// Player Events
+// Executes code when a player's
+// air level changes.
+// Cancellable.
+comp AirChange = PlayerEvent("AirChange", true);
+// Executes code when a
+// player breaks a block.
+// Cancellable.
+comp BreakBlock = PlayerEvent("BreakBlock", true);
+// Executes code when a
+// player breaks an item.
+comp BreakItem = PlayerEvent("BreakItem", false);
+// Executes code when a
+// player changes a sign.
+// Cancellable.
+comp ChangeSign = PlayerEvent("ChangeSign", true);
+// Executes code when a player
+// changes their hotbar slot.
+// Cancellable.
+comp ChangeSlot = PlayerEvent("ChangeSlot", true);
+// Executes code when a
+// player sends a chat
+// message.
+// Cancellable.
+comp Chat = PlayerEvent("Chat", true);
+// Executes code when a player
+// clicks a slot in a container.
+// Cancellable.
+comp ClickContainerSlot = PlayerEvent("ClickContainerSlot", true);
+// Executes code when a player clicks
+// a custom ID dialog button.
+comp ClickDialog = PlayerEvent("ClickDialog", false);
+// Executes code when a player
+// right clicks an entity.
+// Cancellable.
+comp ClickEntity = PlayerEvent("ClickEntity", true);
+// Executes code when a player clicks
+// a slot inside their inventory.
+// Cancellable.
+comp ClickInvSlot = PlayerEvent("ClickInvSlot", true);
+// Executes code when a player
+// clicks a slot in an inventory
+// menu.
+comp ClickMenuSlot = PlayerEvent("ClickMenuSlot", false);
+// Executes code when a player
+// right clicks another player.
+comp ClickPlayer = PlayerEvent("ClickPlayer", false);
+// Executes code when a
+// player closes an inventory.
+comp CloseInv = PlayerEvent("CloseInv", false);
+// Executes code when an area of
+// effect cloud applies its potion
+// effect(s) to a player.
+// Cancellable.
+comp CloudImbuePlayer = PlayerEvent("CloudImbuePlayer", true);
+// Executes code when a player
+// types a command on the plot.
+comp Command = PlayerEvent("Command", false);
+// Executes code when a player
+// eats or drinks an item.
+// Cancellable.
+comp Consume = PlayerEvent("Consume", true);
+// Executes code when a
+// player damages an entity.
+// Cancellable.
+comp DamageEntity = PlayerEvent("DamageEntity", true);
+// Executes code when a player
+// dies, not as a result of another
+// player or entity.
+// Cancellable.
+comp Death = PlayerEvent("Death", true);
+// Executes code when a
+// player dismounts a vehicle
+// or other entity.
+// Cancellable.
+comp Dismount = PlayerEvent("Dismount", true);
+// Executes code when a
+// player drops an item.
+// Cancellable.
+comp DropItem = PlayerEvent("DropItem", true);
+// Executes code when a player
+// edits or signs a book.
+// Cancellable.
+comp EditBook = PlayerEvent("EditBook", true);
+// Executes code when an
+// entity damages a player.
+// Cancellable.
+comp EntityDmgPlayer = PlayerEvent("EntityDmgPlayer", true);
+// Executes code when an
+// entity applies knockback
+// to a player.
+// Cancellable.
+comp EntityKnockback = PlayerEvent("EntityKnockback", true);
+// Executes code when a
+// player gains exhaustion.
+// Cancellable.
+comp Exhaustion = PlayerEvent("Exhaustion", true);
+comp FallDamage = PlayerEvent("FallDamage", false);
+// Executes code when a player
+// fishes an entity,
+// player, or nothing.
+// Cancellable.
+comp Fish = PlayerEvent("Fish", true);
+// Executes code when a player
+// causes a horse to jump.
+comp HorseJump = PlayerEvent("HorseJump", false);
+// Executes code when a
+// player joins the plot.
+comp Join = PlayerEvent("Join", false);
+// Executes code when a
+// player jumps.
+// Cancellable.
+comp Jump = PlayerEvent("Jump", true);
+// Executes code when
+// a player kills a mob.
+// Cancellable.
+comp KillMob = PlayerEvent("KillMob", true);
+// Executes code when a player
+// kills another player.
+// Cancellable.
+comp KillPlayer = PlayerEvent("KillPlayer", true);
+// Executes code when a
+// player leaves the plot.
+comp Leave = PlayerEvent("Leave", false);
+// Executes code when a player
+// left clicks.
+// Cancellable.
+comp LeftClick = PlayerEvent("LeftClick", true);
+// Executes code when a player
+// left clicks an entity.
+// Cancellable.
+comp LeftClickEntity = PlayerEvent("LeftClickEntity", true);
+// Executes code when a player
+// left clicks another player.
+// Cancellable.
+comp LeftClickPlayer = PlayerEvent("LeftClickPlayer", true);
+// Executes code when a player
+// loads a crossbow.
+// Cancellable.
+comp LoadCrossbow = PlayerEvent("LoadCrossbow", true);
+// Executes code when
+// a mob kills a player.
+// Cancellable.
+comp MobKillPlayer = PlayerEvent("MobKillPlayer", true);
+// Executes code when
+// a player moves.
+// Cancellable.
+comp Move = PlayerEvent("Move", true);
+// Executes code when a player
+// presses or releases movement
+// keys.
+comp MovementKey = PlayerEvent("MovementKey", false);
+// Executes code when a
+// player declines a plot
+// resource pack prompt.
+comp PackDecline = PlayerEvent("PackDecline", false);
+// Executes code when a
+// player finishes loading a
+// plot resource pack.
+comp PackLoad = PlayerEvent("PackLoad", false);
+// Executes code when a player
+// uses their Pick Block
+// key bind on a block.
+// Cancellable.
+comp PickBlock = PlayerEvent("PickBlock", true);
+// Executes code when a player
+// uses their Pick Block
+// key bind on an entity.
+// Cancellable.
+comp PickEntity = PlayerEvent("PickEntity", true);
+// Executes code when a
+// player picks up an item.
+// Cancellable.
+comp PickUpItem = PlayerEvent("PickUpItem", true);
+// Executes code when a
+// player places a block.
+// Cancellable.
+comp PlaceBlock = PlayerEvent("PlaceBlock", true);
+// Executes code when a
+// player catches on fire.
+// Cancellable.
+comp PlayerCombust = PlayerEvent("PlayerCombust", true);
+// Executes code when a player
+// damages another player.
+// Cancellable.
+comp PlayerDmgPlayer = PlayerEvent("PlayerDmgPlayer", true);
+// Executes code when a player
+// regains health from any
+// source.
+// Cancellable.
+comp PlayerHeal = PlayerEvent("PlayerHeal", true);
+// Executes code when
+// a player resurrects with
+// a totem of undying.
+// Cancellable.
+comp PlayerResurrect = PlayerEvent("PlayerResurrect", true);
+// Executes code when a
+// player takes damage.
+// Cancellable.
+comp PlayerTakeDmg = PlayerEvent("PlayerTakeDmg", true);
+// Executes code when a projectile
+// damages a player.
+// Cancellable.
+comp ProjDmgPlayer = PlayerEvent("ProjDmgPlayer", true);
+// Executes code when a projectile
+// launched by a player hits a block,
+// an entity, or another player.
+comp ProjHit = PlayerEvent("ProjHit", false);
+// Executes code when a player
+// purchases a plot product.
+comp Purchase = PlayerEvent("Purchase", false);
+// Executes code when
+// a player respawns.
+comp Respawn = PlayerEvent("Respawn", false);
+// Executes code when a player
+// right clicks while looking at a
+// block or holding an item.
+// Cancellable.
+comp RightClick = PlayerEvent("RightClick", true);
+// Executes code when a player
+// throws a riptide trident.
+comp Riptide = PlayerEvent("Riptide", false);
+// Executes code when a player
+// fires an arrow with a bow.
+// Cancellable.
+comp ShootBow = PlayerEvent("ShootBow", true);
+// Executes code when a player
+// throws a projectile such
+// as snowballs or eggs.
+// Cancellable.
+comp ShootProjectile = PlayerEvent("ShootProjectile", true);
+// Executes code when
+// a player sneaks.
+// Cancellable.
+comp Sneak = PlayerEvent("Sneak", true);
+// Executes code when a player
+// begins breaking a block.
+comp StartBreaking = PlayerEvent("StartBreaking", false);
+// Executes code when a
+// player starts flying.
+// Cancellable.
+comp StartFly = PlayerEvent("StartFly", true);
+// Executes code when a
+// player starts gliding.
+// Cancellable.
+comp StartGlide = PlayerEvent("StartGlide", true);
+// Executes code when a player
+// starts spectating an entity.
+comp StartSpecEntity = PlayerEvent("StartSpecEntity", false);
+// Executes code when a player
+// starts spectating a player.
+comp StartSpecPlayer = PlayerEvent("StartSpecPlayer", false);
+// Executes code when a
+// player starts sprinting.
+// Cancellable.
+comp StartSprint = PlayerEvent("StartSprint", true);
+// Executes code when a player
+// stops breaking a block.
+comp StopBreaking = PlayerEvent("StopBreaking", false);
+// Executes code when a
+// player stops flying.
+// Cancellable.
+comp StopFly = PlayerEvent("StopFly", true);
+// Executes code when a
+// player stops gliding.
+// Cancellable.
+comp StopGlide = PlayerEvent("StopGlide", true);
+// Executes code when a player
+// stops spectating an entity.
+comp StopSpecEntity = PlayerEvent("StopSpecEntity", false);
+// Executes code when a player
+// stops spectating a player.
+comp StopSpecPlayer = PlayerEvent("StopSpecPlayer", false);
+// Executes code when a
+// player stops sprinting.
+// Cancellable.
+comp StopSprint = PlayerEvent("StopSprint", true);
+// Executes code when a player
+// stops using an item.
+comp StopUsingItem = PlayerEvent("StopUsingItem", false);
+// Executes code when a player
+// swaps an item or items between
+// their main hand and off hand.
+// Cancellable.
+comp SwapHands = PlayerEvent("SwapHands", true);
+// Executes code when a
+// player takes knockback.
+// Cancellable.
+comp TakeKnockback = PlayerEvent("TakeKnockback", true);
+// Executes code when a player
+// tames a mob.
+// Cancellable.
+comp TameEntity = PlayerEvent("TameEntity", true);
+// Executes code when
+// a player is teleported.
+// Cancellable.
+comp Teleport = PlayerEvent("Teleport", true);
+// Executes code when a
+// player stops sneaking.
+// Cancellable.
+comp Unsneak = PlayerEvent("Unsneak", true);
+// Executes code when a
+// player presses the jump key
+// while riding a vehicle
+// or other entity.
+comp VehicleJump = PlayerEvent("VehicleJump", false);
+// Executes code when a
+// player trades with a villager.
+// Cancellable.
+comp VillagerTrade = PlayerEvent("VillagerTrade", true);
+// Executes code while
+// a player is walking.
+// Cancellable.
+comp Walk = PlayerEvent("Walk", true);
+
+// Game Events
+// Executes code when a
+// beacon is activated.
+comp BeaconActivated = GameEvent("BeaconActivated", false);
+// Executes code when
+// a bell is rung.
+// Cancellable.
+comp BellRing = GameEvent("BellRing", true);
+// Executes code when a
+// block is destroyed by fire.
+// Cancellable.
+comp BlockBurn = GameEvent("BlockBurn", true);
+// Executes code when a
+// block cooks an item.
+comp BlockCook = GameEvent("BlockCook", false);
+// Executes code when a
+// block dispenses an item.
+comp BlockDispense = GameEvent("BlockDispense", false);
+// Executes code when a
+// block explodes.
+comp BlockExplode = GameEvent("BlockExplode", false);
+// Executes code when
+// a block fades.
+comp BlockFade = GameEvent("BlockFade", false);
+// Executes code when
+// a block is fertilized.
+// Cancellable.
+comp BlockFertilize = GameEvent("BlockFertilize", true);
+// Executes code when a block
+// is formed, typically through
+// natural means.
+// Cancellable.
+comp BlockForm = GameEvent("BlockForm", true);
+// Executes code when a
+// block grows naturally.
+// Cancellable.
+comp BlockGrow = GameEvent("BlockGrow", true);
+// Executes code when
+// a block ignites.
+// Cancellable.
+comp BlockIgnite = GameEvent("BlockIgnite", true);
+// Executes code when
+// a block moves.
+comp BlockMove = GameEvent("BlockMove", false);
+// Executes code when a
+// block spreads.
+// Cancellable.
+comp BlockSpread = GameEvent("BlockSpread", true);
+// Executes code when
+// brewing completes.
+comp Brew = GameEvent("Brew", false);
+// Executes code when a
+// campfire starts cooking.
+comp CampfireStart = GameEvent("CampfireStart", false);
+// Executes code when a cauldron's
+// level or contents changes.
+// Cancellable.
+comp CauldronChange = GameEvent("CauldronChange", true);
+// Executes code when
+// a chunk is loaded.
+comp ChunkLoad = GameEvent("ChunkLoad", false);
+// Executes code when
+// a chunk is unloaded.
+comp ChunkUnload = GameEvent("ChunkUnload", false);
+// Executes code when a
+// crafter crafts an item.
+// Cancellable.
+comp CrafterCraft = GameEvent("CrafterCraft", true);
+// Executes code when a
+// liquid's level changes.
+// Cancellable.
+comp FluidLevelChange = GameEvent("FluidLevelChange", true);
+// Executes code when a
+// furnace consumes fuel.
+// Cancellable.
+comp FurnaceBurn = GameEvent("FurnaceBurn", true);
+// Executes code when a plot recovers
+// from a LagSlayer halt.
+comp LagSlayRecover = GameEvent("LagSlayRecover", false);
+// Executes code when
+// leaves decay.
+comp LeavesDecay = GameEvent("LeavesDecay", false);
+// Executes code when soil
+// moisture changes.
+// Cancellable.
+comp MoistureChange = GameEvent("MoistureChange", true);
+// Executes code when a
+// note block plays a note.
+comp NotePlay = GameEvent("NotePlay", false);
+// Executes code when
+// a piston extends.
+// Cancellable.
+comp PistonExtend = GameEvent("PistonExtend", true);
+// Executes code when
+// a piston retracts.
+// Cancellable.
+comp PistonRetract = GameEvent("PistonRetract", true);
+// Executes code when a plot no longer
+// has players and is shutting down.
+comp PlotShutdown = GameEvent("PlotShutdown", false);
+// Executes code when a plot is
+// first started.
+comp PlotStartup = GameEvent("PlotStartup", false);
+// Executes code when a
+// redstone current changes.
+comp Redstone = GameEvent("Redstone", false);
+// Executes code when a
+// sculk catalyst blooms.
+comp SculkBloom = GameEvent("SculkBloom", false);
+// Executes code when a
+// sponge absorbs water.
+// Cancellable.
+comp SpongeAbsorb = GameEvent("SpongeAbsorb", true);
+// Executes code when
+// TNT is ignited.
+comp TNTPrime = GameEvent("TNTPrime", false);
+// Executes code when a
+// vault changes its state.
+comp VaultChangeState = GameEvent("VaultChangeState", false);
+// Executes code when a
+// vault displays an item.
+comp VaultDisplayItem = GameEvent("VaultDisplayItem", false);

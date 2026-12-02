@@ -1,0 +1,180 @@
+//! Types and compile-time/runtime values.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use indexmap::IndexMap;
+use num_bigint::BigInt;
+
+use crate::ast::{FnDecl, Item};
+use crate::df::ir::{Action, Item as DfItem};
+use crate::source::Span;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Ty {
+    Unit,
+    Never,
+    Bool,
+    I32,
+    F64,
+    Str,
+    Type,
+    Fn,
+    DfNum,
+    DfString,
+    DfStyled,
+    DfLocation,
+    DfVector,
+    DfSound,
+    DfItem,
+    /// Index into `Compiler::lists` (element type).
+    DfList(u32),
+    Struct(u32),
+    Union(u32),
+    /// Compiler object passed in `BuildContext.DiamondFire`.
+    DfTarget,
+    /// Compiler object passed in `BuildContext.Native`.
+    NativeTarget,
+}
+
+impl Ty {
+    /// The DiamondFire code-item kind used for a runtime leaf of this type.
+    pub fn df_kind(self) -> Option<&'static str> {
+        Some(match self {
+            Ty::DfNum | Ty::Bool => "num",
+            Ty::DfString => "txt",
+            Ty::DfStyled => "comp",
+            Ty::DfLocation => "loc",
+            Ty::DfVector => "vec",
+            Ty::DfSound => "snd",
+            Ty::DfItem => "item",
+            Ty::DfList(_) => "list",
+            _ => return None,
+        })
+    }
+}
+
+pub struct StructInfo {
+    pub name: String,
+    /// Whether `name` came from a binding (as opposed to a placeholder).
+    pub named: bool,
+    pub fields: Vec<(String, Ty)>,
+    pub field_spans: Vec<Span>,
+    pub decls: IndexMap<String, Item>,
+    pub cache: HashMap<String, Val>,
+    /// Scope that declarations are evaluated in (contains `Self`).
+    pub env: Option<Env>,
+    pub is_file: bool,
+}
+
+pub struct UnionInfo {
+    pub name: String,
+    pub named: bool,
+    pub variants: Vec<(String, Option<Ty>)>,
+}
+
+#[derive(Clone)]
+pub enum Binding {
+    /// Immutable binding (`let`, `comp`, parameters).
+    Val(Val),
+    /// `comp mut`: replaced in place; `depth` is the runtime-control depth at
+    /// which it was declared (Question 015).
+    CompMut { val: Val, depth: usize },
+    /// `let mut` at runtime: leaves are DiamondFire variables.
+    RtMut { val: Val, ty: Ty },
+}
+
+pub struct Scope {
+    pub vars: RefCell<HashMap<String, Binding>>,
+    /// Where each local name was declared (for editor tooling).
+    pub spans: RefCell<HashMap<String, Span>>,
+    pub parent: Option<Env>,
+    /// Struct (or file) whose declarations are visible from this scope.
+    pub ns: Option<u32>,
+}
+
+#[derive(Clone)]
+pub struct Env(pub Rc<Scope>);
+
+impl Env {
+    pub fn root() -> Env {
+        Env(Rc::new(Scope { vars: RefCell::new(HashMap::new()), spans: RefCell::default(), parent: None, ns: None }))
+    }
+    pub fn child(&self) -> Env {
+        Env(Rc::new(Scope { vars: RefCell::new(HashMap::new()), spans: RefCell::default(), parent: Some(self.clone()), ns: None }))
+    }
+    pub fn ns_child(&self, ns: u32) -> Env {
+        Env(Rc::new(Scope { vars: RefCell::new(HashMap::new()), spans: RefCell::default(), parent: Some(self.clone()), ns: Some(ns) }))
+    }
+    pub fn define(&self, name: &str, binding: Binding) {
+        self.0.vars.borrow_mut().insert(name.to_owned(), binding);
+    }
+    pub fn define_at(&self, name: &str, binding: Binding, span: Span) {
+        self.define(name, binding);
+        self.0.spans.borrow_mut().insert(name.to_owned(), span);
+    }
+    pub fn id(&self) -> usize {
+        Rc::as_ptr(&self.0) as usize
+    }
+}
+
+pub struct FuncVal {
+    pub decl: Rc<FnDecl>,
+    pub env: Env,
+}
+
+impl FuncVal {
+    pub fn id(&self) -> (usize, usize) {
+        (Rc::as_ptr(&self.decl) as usize, self.env.id())
+    }
+    pub fn name(&self) -> String {
+        self.decl.name.clone().unwrap_or_else(|| "<anonymous fn>".into())
+    }
+}
+
+/// A runtime operand: a code item, or a condition block for `bool`.
+#[derive(Clone, Debug)]
+pub enum Opd {
+    /// `volatile` items (game values, shared or mutable variables, text that
+    /// mentions them) may change between evaluation and use.
+    Item { item: DfItem, volatile: bool },
+    Cond(Box<Action>),
+}
+
+#[derive(Clone)]
+pub enum Val {
+    Unit,
+    Never,
+    Bool(bool),
+    Int(BigInt),
+    Float(f64),
+    Str(Rc<str>),
+    Type(Ty),
+    Func(Rc<FuncVal>),
+    Struct(Ty, Rc<Vec<Val>>),
+    Union(Ty, usize, Option<Box<Val>>),
+    Rt(Ty, Opd),
+    DfTarget,
+    NativeTarget,
+    /// A compiler-implemented method bound to its receiver.
+    Builtin(&'static str, Box<Val>),
+}
+
+impl Val {
+    pub fn rt(ty: Ty, item: DfItem, volatile: bool) -> Val {
+        Val::Rt(ty, Opd::Item { item, volatile })
+    }
+    pub fn is_runtime(&self) -> bool {
+        match self {
+            Val::Rt(..) => true,
+            Val::Struct(_, fields) => fields.iter().any(Val::is_runtime),
+            Val::Union(_, _, Some(p)) => p.is_runtime(),
+            _ => false,
+        }
+    }
+    /// Compile-time-known, including constant DF items.
+    pub fn is_constant_item(&self) -> bool {
+        matches!(self, Val::Rt(_, Opd::Item { item, .. }) if !matches!(item, DfItem::Var { .. } | DfItem::GVal { .. }))
+    }
+}

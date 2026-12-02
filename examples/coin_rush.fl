@@ -1,0 +1,66 @@
+// Coin Rush: right-click to earn coins; the first player to reach the goal
+// wins the round. Build with `flang build examples/coin_rush.fl --send`.
+comp df = @import("df");
+
+comp coins = df.PerPlayer(DfNum) { name = "coins", saved = false };
+comp wins = df.PerPlayer(DfNum) { name = "wins", saved = true };
+comp round = df.Game(DfNum) { name = "round" };
+comp goal = 10;
+
+fn on_startup(e: df.PlotStartup) {
+    round.set(1);
+}
+
+fn on_join(e: df.Join) {
+    let p = e.player();
+    p.send("<gold>Welcome to Coin Rush! <gray>Right-click to earn coins, first to {goal} wins.");
+    p.teleport(df.loc(0.5, 64, 0.5));
+    coins.set(p, 0);
+    show(p);
+}
+
+fn on_click(e: df.RightClick) {
+    let p = e.player();
+    coins.add(p, df.random(1, 3));
+    if coins.get(p) >= df.num(goal) {
+        wins.add(p, 1);
+        df.broadcast("<yellow>{p.name()} <gold>won round {round.get()}!");
+        df.everyone().play_sound(df.sound("entity.player.levelup"));
+        for other in df.players() {
+            coins.set(other, 0);
+            show(other);
+        }
+        round.add(1);
+    } else {
+        p.play_sound(df.sound("block.note_block.pling"));
+        show(p);
+    }
+}
+
+fn on_sneak(e: df.Sneak) {
+    let p = e.player();
+    let mut n: DfNum = 3;
+    while n > 0 {
+        p.title("<red>{n}", "");
+        df.wait(20);
+        n -= 1;
+    }
+    p.launch_up(2);
+}
+
+// A separate DiamondFire function, shared by several events.
+fn show(p: df.Player) {
+    p.action_bar("<aqua>Coins: {coins.get(p)}/{goal} <gray>| <green>Wins: {wins.get(p)} <gray>| Round {round.get()}");
+}
+
+comp build = comp fn(ctx: BuildContext) {
+    match ctx {
+        .DiamondFire(plot) => {
+            plot.handle(on_startup);
+            plot.handle(on_join);
+            plot.handle(on_click);
+            plot.handle(on_sneak);
+        }
+        .Native(_) => @compile_error("Coin Rush only runs on DiamondFire"),
+    }
+}

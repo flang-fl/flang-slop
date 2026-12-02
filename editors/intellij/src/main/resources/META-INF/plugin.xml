@@ -1,0 +1,49 @@
+<idea-plugin>
+    <id>dev.flang.intellij</id>
+    <name>flang</name>
+    <vendor>flang</vendor>
+    <description><![CDATA[
+    Support for the flang programming language: syntax highlighting, and
+    diagnostics, hover, completion, go to definition, find usages, and the
+    file structure through the <code>flang-lsp</code> language server.
+    Includes actions to build a DiamondFire program and send its templates
+    to the game through CodeClient.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.lsp</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <fileType name="flang" language="flang" extensions="fl" fieldName="INSTANCE"
+                  implementationClass="dev.flang.intellij.FlangFileType"/>
+        <lang.parserDefinition language="flang" implementationClass="dev.flang.intellij.FlangParserDefinition"/>
+        <lang.syntaxHighlighterFactory language="flang"
+                                       implementationClass="dev.flang.intellij.FlangSyntaxHighlighterFactory"/>
+        <colorSettingsPage implementation="dev.flang.intellij.FlangColorSettingsPage"/>
+        <lang.commenter language="flang" implementationClass="dev.flang.intellij.FlangCommenter"/>
+        <lang.braceMatcher language="flang" implementationClass="dev.flang.intellij.FlangBraceMatcher"/>
+        <lang.quoteHandler language="flang" implementationClass="dev.flang.intellij.FlangQuoteHandler"/>
+
+        <platform.lsp.serverSupportProvider implementation="dev.flang.intellij.lsp.FlangLspServerSupportProvider"/>
+
+        <applicationService serviceImplementation="dev.flang.intellij.settings.FlangSettings"/>
+        <applicationConfigurable parentId="language" id="dev.flang.settings" displayName="flang"
+                                 instance="dev.flang.intellij.settings.FlangConfigurable"/>
+        <notificationGroup id="flang" displayType="BALLOON"/>
+    </extensions>
+
+    <actions>
+        <group id="flang.Actions" text="flang" popup="false">
+            <action id="flang.Build" class="dev.flang.intellij.actions.BuildAction"
+                    text="flang: Build for DiamondFire"
+                    description="Compile this program's root file to DiamondFire templates"/>
+            <action id="flang.BuildAndSend" class="dev.flang.intellij.actions.BuildAndSendAction"
+                    text="flang: Build and Send to DiamondFire"
+                    description="Compile and give the templates in game through CodeClient">
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift F10"/>
+            </action>
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </group>
+    </actions>
+</idea-plugin>

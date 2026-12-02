@@ -1,0 +1,202 @@
+//! Syntax tree. Every construct keeps its source span.
+
+use std::rc::Rc;
+
+use num_bigint::BigInt;
+
+use crate::source::Span;
+
+#[derive(Clone, Debug)]
+pub struct Ident {
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct File {
+    pub items: Vec<Item>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Item {
+    /// `comp name: T = value;` (also produced by `fn name(...) {}` sugar).
+    Comp { name: Ident, ty: Option<Expr>, value: Expr, span: Span },
+}
+
+impl Item {
+    pub fn name(&self) -> &Ident {
+        match self {
+            Item::Comp { name, .. } => name,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Param {
+    pub name: Ident,
+    pub ty: Expr,
+    pub comp: bool,
+}
+
+#[derive(Debug)]
+pub struct FnDecl {
+    pub name: Option<String>,
+    pub params: Vec<Param>,
+    pub ret: Option<Expr>,
+    pub body: Block,
+    /// `comp fn`: only callable during compilation.
+    pub comp_only: bool,
+    /// `inline fn`: always expanded at the call site.
+    pub inline: bool,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub struct StructDecl {
+    pub fields: Vec<(Ident, Expr)>,
+    pub decls: Vec<Item>,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub struct UnionDecl {
+    pub variants: Vec<(Ident, Option<Expr>)>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub tail: Option<Box<Expr>>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum Stmt {
+    Let { name: Ident, mutable: bool, comp: bool, ty: Option<Expr>, value: Expr, span: Span },
+    /// An expression statement; non-unit values are rejected (Question 009).
+    Expr(Expr),
+    /// `_ = expr;`
+    Discard(Expr),
+    Assign { target: Expr, op: Option<BinOp>, value: Expr, span: Span },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+}
+
+impl BinOp {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Rem => "%",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::And => "&&",
+            BinOp::Or => "||",
+        }
+    }
+    pub fn is_comparison(self) -> bool {
+        matches!(self, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    Not,
+}
+
+#[derive(Clone, Debug)]
+pub enum StrPart {
+    Lit(String),
+    Expr(Expr),
+}
+
+#[derive(Clone, Debug)]
+pub enum Pattern {
+    /// `.Name` or `.Name(binding)`
+    Variant { name: Ident, binding: Option<Ident> },
+    Wildcard(Span),
+    Literal(Expr),
+}
+
+#[derive(Clone, Debug)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub body: Expr,
+}
+
+#[derive(Clone, Debug)]
+pub struct DfirExpr {
+    /// Code block identifier, such as `player_action` or `game_value`.
+    pub block: Ident,
+    pub action: String,
+    pub target: Option<String>,
+    pub negated: bool,
+    pub args: Vec<Expr>,
+    pub tags: Vec<(String, String, Span)>,
+    pub default_tags: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum ExprKind {
+    Int(BigInt),
+    Float(f64),
+    Str(Vec<StrPart>),
+    Bool(bool),
+    Ident(String),
+    SelfType,
+    Field(Box<Expr>, Ident),
+    Call(Box<Expr>, Vec<Expr>),
+    StructLit(Box<Expr>, Vec<(Ident, Expr)>),
+    /// `.Name` / `.Name(payload)`, typed by context.
+    Variant(Ident, Option<Box<Expr>>),
+    Unary(UnOp, Box<Expr>),
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    If { cond: Box<Expr>, then: Block, otherwise: Option<Box<Expr>>, comp: bool },
+    While { cond: Box<Expr>, body: Block },
+    For { var: Ident, iter: ForIter, body: Block },
+    Match { scrutinee: Box<Expr>, arms: Vec<MatchArm> },
+    Block(Block),
+    Break(Option<Box<Expr>>),
+    Continue,
+    Return(Option<Box<Expr>>),
+    Fn(Rc<FnDecl>),
+    StructType(Rc<StructDecl>),
+    UnionType(Rc<UnionDecl>),
+    Builtin(Ident, Vec<Expr>),
+    Dfir(Box<DfirExpr>),
+}
+
+#[derive(Clone, Debug)]
+pub enum ForIter {
+    Range(Box<Expr>, Box<Expr>),
+    Expr(Box<Expr>),
+}

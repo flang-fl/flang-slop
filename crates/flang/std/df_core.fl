@@ -1,0 +1,287 @@
+// flang DiamondFire standard library (MVP; every name is provisional).
+//
+// Import it with `comp df = @import("df");`. The library is ordinary flang:
+// it wraps DiamondFire actions through the low-level `@dfir` form
+// (Question 069). Most functions are `inline fn`, so they expand into the
+// caller's code line instead of becoming separate DF functions.
+
+// ---- conversions and constructors -----------------------------------------
+
+// Explicit ordinary-number to DfNum conversion (Question 036).
+inline fn num(comp value: i32) -> DfNum { @num(value) }
+
+// A plot-relative location. Constant arguments build a location item;
+// runtime arguments emit Set Variable `SetAllCoords`.
+inline fn loc(x: DfNum, y: DfNum, z: DfNum) -> DfLocation { @loc(x, y, z) }
+inline fn loc_facing(x: DfNum, y: DfNum, z: DfNum, pitch: DfNum, yaw: DfNum) -> DfLocation {
+    @loc(x, y, z, pitch, yaw)
+}
+inline fn vec(comp x: f64, comp y: f64, comp z: f64) -> DfVector { @vec(x, y, z) }
+
+// A built-in Minecraft sound, checked against the action dump.
+inline fn sound(comp id: str) -> DfSound { @sound(id) }
+inline fn sound_pitched(comp id: str, comp pitch: f64, comp volume: f64) -> DfSound { @sound(id, pitch, volume) }
+
+inline fn item(comp id: str) -> DfItem { @item(id) }
+inline fn items(comp id: str, comp count: i32) -> DfItem { @item(id, count) }
+
+// MiniMessage-styled text from plain text.
+inline fn styled(text: DfString) -> DfStyled { @styled(text) }
+
+// ---- selection --------------------------------------------------------------
+
+inline fn reset_selection() { @dfir select_obj "Reset"; }
+
+// ---- players ----------------------------------------------------------------
+
+// A player, identified by UUID (Question 070). Each action selects the
+// player, acts, and resets the selection; the compiler drops redundant
+// selections.
+comp Player = struct {
+    uuid: DfString,
+
+    inline fn select(self: Player) { @dfir select_obj "PlayerName" args(self.uuid); }
+
+    inline fn send(self: Player, message: DfStyled) {
+        self.select();
+        @dfir player_action "SendMessage" args(message) tags(..default);
+        reset_selection();
+    }
+    inline fn action_bar(self: Player, message: DfStyled) {
+        self.select();
+        @dfir player_action "ActionBar" args(message) tags(..default);
+        reset_selection();
+    }
+    inline fn title(self: Player, title: DfStyled, subtitle: DfStyled) {
+        self.select();
+        @dfir player_action "SendTitle" args(title, subtitle);
+        reset_selection();
+    }
+    inline fn teleport(self: Player, to: DfLocation) {
+        self.select();
+        @dfir player_action "Teleport" args(to) tags(..default);
+        reset_selection();
+    }
+    inline fn play_sound(self: Player, sound: DfSound) {
+        self.select();
+        @dfir player_action "PlaySound" args(sound) tags(..default);
+        reset_selection();
+    }
+    inline fn give(self: Player, item: DfItem) {
+        self.select();
+        @dfir player_action "GiveItems" args(item);
+        reset_selection();
+    }
+    inline fn clear_inventory(self: Player) {
+        self.select();
+        @dfir player_action "ClearInv" tags(..default);
+        reset_selection();
+    }
+    inline fn heal(self: Player, amount: DfNum) {
+        self.select();
+        @dfir player_action "Heal" args(amount);
+        reset_selection();
+    }
+    inline fn damage(self: Player, amount: DfNum) {
+        self.select();
+        @dfir player_action "Damage" args(amount) tags(..default);
+        reset_selection();
+    }
+    inline fn set_health(self: Player, health: DfNum) {
+        self.select();
+        @dfir player_action "SetHealth" args(health);
+        reset_selection();
+    }
+    inline fn launch_up(self: Player, power: DfNum) {
+        self.select();
+        @dfir player_action "LaunchUp" args(power) tags(..default);
+        reset_selection();
+    }
+
+    inline fn health(self: Player) -> DfNum {
+        self.select();
+        let value = @dfir game_value "Current Health" target "Selection";
+        reset_selection();
+        value
+    }
+    inline fn name(self: Player) -> DfStyled {
+        self.select();
+        let value = @dfir game_value "Name" target "Selection";
+        reset_selection();
+        value
+    }
+    inline fn location(self: Player) -> DfLocation {
+        self.select();
+        let value = @dfir game_value "Location" target "Selection";
+        reset_selection();
+        value
+    }
+    inline fn is_sneaking(self: Player) -> bool {
+        self.select();
+        let value = @dfir if_player "IsSneaking" target "Selection";
+        reset_selection();
+        value
+    }
+    inline fn is_grounded(self: Player) -> bool {
+        self.select();
+        let value = @dfir if_player "IsGrounded" target "Selection";
+        reset_selection();
+        value
+    }
+}
+
+// Every player on the plot, through the All Players selection.
+comp Everyone = struct {
+    inline fn select(self: Everyone) { @dfir select_obj "AllPlayers"; }
+    inline fn send(self: Everyone, message: DfStyled) {
+        self.select();
+        @dfir player_action "SendMessage" args(message) tags(..default);
+        reset_selection();
+    }
+    inline fn action_bar(self: Everyone, message: DfStyled) {
+        self.select();
+        @dfir player_action "ActionBar" args(message) tags(..default);
+        reset_selection();
+    }
+    inline fn title(self: Everyone, title: DfStyled, subtitle: DfStyled) {
+        self.select();
+        @dfir player_action "SendTitle" args(title, subtitle);
+        reset_selection();
+    }
+    inline fn teleport(self: Everyone, to: DfLocation) {
+        self.select();
+        @dfir player_action "Teleport" args(to) tags(..default);
+        reset_selection();
+    }
+    inline fn play_sound(self: Everyone, sound: DfSound) {
+        self.select();
+        @dfir player_action "PlaySound" args(sound) tags(..default);
+        reset_selection();
+    }
+}
+
+inline fn everyone() -> Everyone { Everyone {} }
+
+// Players currently on the plot, for `for p in df.players() { ... }`.
+inline fn players() -> DfList(Player) {
+    @reinterpret(DfList(Player), @dfir game_value "Plot Player UUIDs")
+}
+
+inline fn player_count() -> DfNum { @dfir game_value "Player Count" }
+
+// ---- game -------------------------------------------------------------------
+
+inline fn broadcast(message: DfStyled) { everyone().send(message); }
+
+inline fn wait(ticks: DfNum) { @dfir control "Wait" args(ticks) tags(..default); }
+inline fn wait_seconds(seconds: DfNum) {
+    @dfir control "Wait" args(seconds) tags("Time Unit" = "Seconds");
+}
+
+// A random whole number between `min` and `max`, inclusive.
+inline fn random(min: DfNum, max: DfNum) -> DfNum {
+    @dfir set_var "RandomNumber" args(@out(DfNum), min, max) tags(..default)
+}
+
+inline fn timestamp() -> DfNum { @dfir game_value "Timestamp" }
+
+// Print to the plot's debug log (Question 063's debug channel, provisionally).
+inline fn debug(message: DfStyled) { @dfir control "PrintDebug" args(message); }
+
+// ---- storage handles (Question 071) -----------------------------------------
+//
+// Typed handles over DiamondFire variables. Declare them as file-level
+// compile-time bindings:
+//
+//     comp round = df.Game(DfNum) { name = "round" };
+//     comp best = df.Saved(DfNum) { name = "best" };
+//     comp coins = df.PerPlayer(DfNum) { name = "coins", saved = true };
+//
+// `add` and `sub` are single DiamondFire actions.
+
+comp Game = comp fn(comp T: type) -> type {
+    struct {
+        name: str,
+        inline fn get(comp self: Self) -> T { @var(T, self.name, "game") }
+        inline fn set(comp self: Self, value: T) { @var(T, self.name, "game") = value; }
+        inline fn add(comp self: Self, amount: DfNum) {
+            @dfir set_var "+=" args(@var(T, self.name, "game"), amount);
+        }
+        inline fn sub(comp self: Self, amount: DfNum) {
+            @dfir set_var "-=" args(@var(T, self.name, "game"), amount);
+        }
+    }
+}
+
+comp Saved = comp fn(comp T: type) -> type {
+    struct {
+        name: str,
+        inline fn get(comp self: Self) -> T { @var(T, self.name, "save") }
+        inline fn set(comp self: Self, value: T) { @var(T, self.name, "save") = value; }
+        inline fn add(comp self: Self, amount: DfNum) {
+            @dfir set_var "+=" args(@var(T, self.name, "save"), amount);
+        }
+        inline fn sub(comp self: Self, amount: DfNum) {
+            @dfir set_var "-=" args(@var(T, self.name, "save"), amount);
+        }
+    }
+}
+
+// One variable per player, named `<uuid>/<name>`.
+comp PerPlayer = comp fn(comp T: type) -> type {
+    struct {
+        name: str,
+        saved: bool,
+        inline fn scope(comp self: Self) -> str { if self.saved { "save" } else { "game" } }
+        inline fn get(comp self: Self, player: Player) -> T {
+            @var(T, "{player.uuid}/{self.name}", self.scope())
+        }
+        inline fn set(comp self: Self, player: Player, value: T) {
+            @var(T, "{player.uuid}/{self.name}", self.scope()) = value;
+        }
+        inline fn add(comp self: Self, player: Player, amount: DfNum) {
+            @dfir set_var "+=" args(@var(T, "{player.uuid}/{self.name}", self.scope()), amount);
+        }
+        inline fn sub(comp self: Self, player: Player, amount: DfNum) {
+            @dfir set_var "-=" args(@var(T, "{player.uuid}/{self.name}", self.scope()), amount);
+        }
+    }
+}
+
+// ---- events (Question 072) --------------------------------------------------
+//
+// Each DiamondFire event is a zero-sized struct type. A handler's parameter
+// type selects its event:
+//
+//     fn on_join(e: df.Join) { e.player().send("Welcome!"); }
+//     comp build = comp fn(ctx: BuildContext) {
+//         match ctx { .DiamondFire(plot) => plot.handle(on_join), _ => {} }
+//     }
+
+comp PlayerEvent = comp fn(comp name: str, comp cancellable: bool) -> type {
+    struct {
+        comp df_block = "event";
+        comp df_event = name;
+
+        // The player the event happened to.
+        inline fn player(self: Self) -> Player {
+            Player { uuid = @dfir game_value "UUID" target "Default" }
+        }
+        inline fn cancel(self: Self) {
+            @if !cancellable { @compile_error("the {name} event cannot be cancelled"); }
+            @dfir game_action "CancelEvent";
+        }
+    }
+}
+
+comp GameEvent = comp fn(comp name: str, comp cancellable: bool) -> type {
+    struct {
+        comp df_block = "game_event";
+        comp df_event = name;
+
+        inline fn cancel(self: Self) {
+            @if !cancellable { @compile_error("the {name} event cannot be cancelled"); }
+            @dfir game_action "CancelEvent";
+        }
+    }
+}

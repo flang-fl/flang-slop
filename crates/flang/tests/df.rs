@@ -1,0 +1,243 @@
+//! End-to-end tests for the DiamondFire MVP compiler.
+
+use std::io::Read;
+use std::path::PathBuf;
+
+use base64::Engine;
+use flang::df::ir::{Line, LineKind, pretty};
+use flang::df::template::template_item;
+use flate2::read::GzDecoder;
+use serde_json::Value;
+
+const BUILD: &str = "comp build = comp fn(ctx: BuildContext) {
+    match ctx { .DiamondFire(plot) => plot.handle(h), _ => {} }
+}";
+
+fn compile_src(src: &str) -> Result<Vec<Line>, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("main.fl");
+    std::fs::write(&path, src).unwrap();
+    match flang::compile_df(&path) {
+        Ok(c) => Ok(c.lines),
+        Err((c, d)) => Err(d.render(&c.sources)),
+    }
+}
+
+/// A program with one handler `h` registered.
+fn handler(body: &str) -> Result<Vec<Line>, String> {
+    compile_src(&format!("comp df = @import(\"df\");\n{body}\n{BUILD}"))
+}
+
+fn ok(src: &str) -> Vec<Line> {
+    handler(src).unwrap_or_else(|e| panic!("compile failed:\n{e}"))
+}
+
+fn fails(src: &str, needle: &str) {
+    match handler(src) {
+        Ok(lines) => panic!("expected an error containing {needle:?}, got:\n{}", lines.iter().map(pretty).collect::<String>()),
+        Err(e) => assert!(e.contains(needle), "expected {needle:?} in:\n{e}"),
+    }
+}
+
+fn text(lines: &[Line]) -> String {
+    lines.iter().map(pretty).collect()
+}
+
+fn example(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples").join(name)
+}
+
+fn decode(item: &Value) -> Value {
+    let nbt = item["item_nbt"].as_str().unwrap();
+    let data = nbt.split_once("\"hypercube:codetemplatedata\":'").unwrap().1.split_once('\'').unwrap().0;
+    let meta: Value = serde_json::from_str(&data.replace("\\'", "'").replace("\\\\", "\\")).unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD.decode(meta["code"].as_str().unwrap()).unwrap();
+    let mut json = String::new();
+    GzDecoder::new(bytes.as_slice()).read_to_string(&mut json).unwrap();
+    serde_json::from_str(&json).unwrap()
+}
+
+#[test]
+fn hello_example_elides_default_selection() {
+    let c = flang::compile_df(&example("hello.fl")).ok().expect("hello compiles");
+    assert_eq!(c.lines.len(), 1);
+    let line = &c.lines[0];
+    assert_eq!(line.kind, LineKind::Event);
+    assert_eq!(line.header.block, "event");
+    assert_eq!(line.header.action, "Join");
+    let out = pretty(line);
+    assert!(!out.contains("select_obj"), "selection should be elided:\n{out}");
+    assert!(!out.contains("UUID"), "unused UUID temp should be removed:\n{out}");
+    assert!(out.contains("<Name  @Default>"), "name read retargets to the event player:\n{out}");
+}
+
+#[test]
+fn coin_rush_example_builds_templates() {
+    let c = flang::compile_df(&example("coin_rush.fl")).ok().expect("coin rush compiles");
+    let names: Vec<_> = c.lines.iter().map(|l| (l.kind, l.name.as_str())).collect();
+    assert!(names.contains(&(LineKind::Event, "PlotStartup")));
+    assert!(names.contains(&(LineKind::Event, "RightClick")));
+    assert!(names.contains(&(LineKind::Function, "show")));
+    for line in &c.lines {
+        let item = template_item(line);
+        assert!(item["give_command"].as_str().unwrap().starts_with("/give @s minecraft:ender_chest["));
+        let code = decode(&item);
+        let blocks = code["blocks"].as_array().unwrap();
+        let depth = blocks.iter().fold(0i32, |d, b| match b["direct"].as_str() {
+            Some("open") => d + 1,
+            Some("close") => d - 1,
+            _ => d,
+        });
+        assert_eq!(depth, 0, "brackets balance in {}", line.name);
+        assert_eq!(code, item["code"]);
+    }
+    let show = c.lines.iter().find(|l| l.name == "show").unwrap();
+    let code = decode(&template_item(show));
+    let header = &code["blocks"][0];
+    assert_eq!(header["block"], "func");
+    assert_eq!(header["data"], "show");
+    assert_eq!(header["args"]["items"][0]["item"]["id"], "pn_el");
+    assert_eq!(header["args"]["items"][0]["item"]["data"]["type"], "txt");
+}
+
+#[test]
+fn interpolation_uses_var_codes_and_styled_text() {
+    let out = text(&ok("fn h(e: df.RightClick) {
+        let r = df.random(1, 6);
+        e.player().send(\"<gold>You rolled {r}\");
+    }"));
+    assert!(out.contains("styled\"<gold>You rolled %var(~"), "{out}");
+}
+
+#[test]
+fn functions_return_through_variable_parameters() {
+    let lines = ok("
+        comp Pair = struct { a: DfNum, b: DfNum }
+        fn pair(x: DfNum) -> Pair { Pair { a = x, b = x * 2 } }
+        fn h(e: df.RightClick) { let p = pair(df.random(1, 3)); e.player().send(\"{p.a} {p.b}\"); }");
+    let out = text(&lines);
+    assert!(out.contains("func \"pair\" (param ~r0: var, param ~r1: var, param x: num)"), "{out}");
+    assert!(out.contains("call_func \"pair\" ($~"), "{out}");
+}
+
+#[test]
+fn handlers_for_one_event_share_a_line() {
+    let lines = compile_src(
+        "comp df = @import(\"df\");
+        fn a(e: df.Join) { df.broadcast(\"a\"); }
+        fn b(e: df.Join) { df.broadcast(\"b\"); }
+        comp build = comp fn(ctx: BuildContext) {
+            match ctx { .DiamondFire(plot) => { plot.handle(a); plot.handle(b); } _ => {} }
+        }",
+    )
+    .unwrap();
+    assert_eq!(lines.len(), 1);
+    let out = pretty(&lines[0]);
+    assert!(out.find("styled\"a\"").unwrap() < out.find("styled\"b\"").unwrap(), "{out}");
+}
+
+#[test]
+fn storage_handles_lower_to_single_actions() {
+    let out = text(&ok("
+        comp score = df.Game(DfNum) { name = \"score\" };
+        comp coins = df.PerPlayer(DfNum) { name = \"coins\", saved = true };
+        fn h(e: df.RightClick) { score.add(1); coins.add(e.player(), 5); }"));
+    assert!(out.contains("set_var \"+=\" (unsaved:score, 1)"), "{out}");
+    assert!(out.contains("set_var \"+=\" (saved:%var(~1)/coins, 5)"), "{out}");
+}
+
+#[test]
+fn comp_functions_run_during_compilation() {
+    let out = text(&ok("
+        comp total = comp fn(n: i32) -> i32 { comp mut t = 0; for i in 0..n { t = t + i; } t }
+        fn h(e: df.Join) { e.player().send(\"{total(5)}\"); }"));
+    assert!(out.contains("styled\"10\""), "{out}");
+}
+
+#[test]
+fn comp_if_skips_the_unselected_branch() {
+    ok("comp FLAG = false;
+        fn h(e: df.Join) { @if FLAG { this_name_does_not_exist(); } else { df.broadcast(\"ok\"); } }");
+}
+
+#[test]
+fn runtime_loops_and_conditions() {
+    let out = text(&ok("fn h(e: df.Sneak) {
+        let mut n: DfNum = 0;
+        while n < 3 && e.player().is_grounded() { n += 1; }
+        for i in 0..n { df.broadcast(\"{i}\"); }
+    }"));
+    assert!(out.contains("repeat \"Forever\""), "{out}");
+    assert!(out.contains("control \"StopRepeat\""), "{out}");
+    assert!(out.contains("repeat \" Range \""), "{out}");
+}
+
+#[test]
+fn cancel_checks_the_event_at_compile_time() {
+    ok("fn h(e: df.RightClick) { e.cancel(); }");
+    fails("fn h(e: df.Join) { e.cancel(); }", "the Join event cannot be cancelled");
+}
+
+#[test]
+fn diagnostics() {
+    fails("fn h(e: df.Jion) {}", "did you mean `Join`");
+    fails("fn h(e: df.Join) { df.random(1, 2); }", "unused value of type `DfNum`");
+    fails("fn h(e: df.Join) { let x: DfNum = 1; let y = 2; let z = x + y; }", "mismatched operand types");
+    fails("fn h(e: df.Join) { let n: DfNum = 1; n = 2; }", "cannot assign to immutable binding");
+    fails("fn h(e: df.Join) { @dfir player_action \"SendMesage\"; }", "did you mean `SendMessage`");
+    fails("fn h(e: df.Join) { @dfir player_action \"Teleport\" args(1) tags(..default); }", "arguments");
+    fails("fn h(e: df.Join) { @dfir player_action \"Teleport\" args(df.loc(1, 2, 3)); }", "add `tags(..default)`");
+    fails("fn f(x: DfNum) -> DfNum { if x > 1 { return x; } x } fn h(e: df.Join) { _ = f(1); }", "every path");
+    fails("fn h(x: DfNum) {}", "not a DiamondFire event type");
+    fails("fn h(e: df.Join) { let s: str = \"x\"; let mut t = s; }", "no DiamondFire runtime representation");
+}
+
+#[test]
+fn missing_build_entry_is_reported() {
+    let e = compile_src("fn main() {}").unwrap_err();
+    assert!(e.contains("no `comp build"), "{e}");
+}
+
+fn analyze_src(src: &str) -> (flang::Analysis, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("main.fl").canonicalize().unwrap_or(dir.path().join("main.fl"));
+    std::fs::write(&path, "").unwrap();
+    let path = path.canonicalize().unwrap();
+    let overlays = std::collections::HashMap::from([(path.clone(), src.to_owned())]);
+    (flang::analyze(&path, overlays, None), src.to_owned())
+}
+
+#[test]
+fn analysis_reports_unreached_functions_and_resolves_names() {
+    let src = format!(
+        "comp df = @import(\"df\");
+        fn h(e: df.Join) {{ let p = e.player(); p.send(\"hi\"); }}
+        fn unused(e: df.Leave) {{ e.cancel(); }}
+        {BUILD}"
+    );
+    let (a, src) = analyze_src(&src);
+    assert!(a.diags.iter().any(|d| d.message.contains("cannot be cancelled")), "{:?}", a.diags.iter().map(|d| &d.message).collect::<Vec<_>>());
+    let use_p = src.find("p.send").unwrap() as u32;
+    let def = a.compiler.refs.iter().find(|(u, _)| u.lo == use_p).expect("`p` resolves").1;
+    assert_eq!(&src[def.lo as usize..def.hi as usize], "p");
+    assert!(a.compiler.hovers.iter().any(|(s, t)| s.lo == use_p && t.contains("Player")));
+}
+
+#[test]
+fn analysis_completes_members() {
+    let src = format!(
+        "comp df = @import(\"df\");
+        fn h(e: df.Join) {{ e.player().{} }}
+        {BUILD}",
+        flang::sema::COMPLETION_SENTINEL
+    );
+    let (a, _) = analyze_src(&src);
+    let labels: Vec<_> = a.compiler.completion.expect("completion reached").into_iter().map(|c| c.label).collect();
+    assert!(labels.contains(&"send".to_owned()) && labels.contains(&"uuid".to_owned()), "{labels:?}");
+}
+
+#[test]
+fn analysis_checks_functions_build_does_not_reach() {
+    let (a, _) = analyze_src("fn lonely(x: DfNum) -> DfNum { x + 1; }");
+    assert!(a.diags.iter().any(|d| !d.warning), "expected an error in `lonely`");
+}
