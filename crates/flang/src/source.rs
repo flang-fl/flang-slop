@@ -61,6 +61,9 @@ pub struct Diag {
     pub call_sites: Vec<Span>,
     /// Edits that would resolve the problem, for editor quick fixes.
     pub fixes: Vec<Fix>,
+    /// Raised by `@compile_error`: a guard against some uses, which only
+    /// means something at a call.
+    pub guard: bool,
 }
 
 /// Replace `span` with `replacement` (an empty span inserts).
@@ -73,13 +76,13 @@ pub struct Fix {
 
 impl Diag {
     pub fn error(span: Span, message: impl Into<String>) -> Self {
-        Diag { message: message.into(), span: Some(span), notes: Vec::new(), warning: false, call_sites: Vec::new(), fixes: Vec::new() }
+        Diag { message: message.into(), span: Some(span), notes: Vec::new(), warning: false, call_sites: Vec::new(), fixes: Vec::new(), guard: false }
     }
     pub fn global(message: impl Into<String>) -> Self {
-        Diag { message: message.into(), span: None, notes: Vec::new(), warning: false, call_sites: Vec::new(), fixes: Vec::new() }
+        Diag { message: message.into(), span: None, notes: Vec::new(), warning: false, call_sites: Vec::new(), fixes: Vec::new(), guard: false }
     }
     pub fn warning(span: Span, message: impl Into<String>) -> Self {
-        Diag { message: message.into(), span: Some(span), notes: Vec::new(), warning: true, call_sites: Vec::new(), fixes: Vec::new() }
+        Diag { message: message.into(), span: Some(span), notes: Vec::new(), warning: true, call_sites: Vec::new(), fixes: Vec::new(), guard: false }
     }
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.notes.push(note.into());

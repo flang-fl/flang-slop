@@ -171,19 +171,35 @@ fn check_big(name: DfString, got: df.Big, m: DfNum, e: DfNum) {
 fn auto_big() {
     check_big("big from a whole number", df.big(rt(1000)), 100000, 3);
     check_big("big from a fraction", df.big(rt(1) / 20), 500000, -2);
-    check_big("big add", df.big(rt(7)).add(df.big(rt(5))), 120000, 1);
-    check_big("big subtract to negative", df.big(rt(5)).sub(df.big(rt(7))), -200000, 0);
-    check_big("big multiply past DfNum", df.big_sci(1.5, rt(30)).mul(df.big_sci(2, rt(40))), 300000, 70);
-    check_big("big divide rounds the 6th digit", df.big(rt(2)).div(df.big(rt(3))), 666667, -1);
+    check_big("big add", df.big(rt(7)) + df.big(rt(5)), 120000, 1);
+    check_big("big subtract to negative", df.big(rt(5)) - df.big(rt(7)), -200000, 0);
+    check_big("big multiply past DfNum", df.big_sci(1.5, rt(30)) * df.big_sci(2, rt(40)), 300000, 70);
+    check_big("big divide rounds the 6th digit", df.big(rt(2)) / df.big(rt(3)), 666667, -1);
     check_big("big power", df.big(rt(2)).pow(rt(10)), 102400, 3);
     // Expected digits from a model of DF numbers (exact: 4.98701e60).
     check_big("big 1.15^1000", df.big(1.15).pow(rt(1000)), 499061, 60);
     let tiny = df.big(rt(1));
     let huge = df.big_sci(1, rt(20));
-    check("big adding a much smaller value changes nothing", huge.add(tiny).eq(huge));
-    check("big x - x is zero", huge.sub(huge).is_zero());
-    check("big compare by exponent", df.big_sci(1, rt(30)).gt(df.big_sci(9, rt(29))));
-    check("big compare negatives", df.big(rt(-5)).lt(df.big(rt(-2))));
+    check("big adding a much smaller value changes nothing", huge + tiny == huge);
+    check("big x - x is zero", (huge - huge).is_zero());
+    check("big compare by exponent", df.big_sci(1, rt(30)) > df.big_sci(9, rt(29)));
+    check("big compare negatives", df.big(rt(-5)) < df.big(rt(-2)));
+}
+
+// Operators through std traits (Questions 084, 088, 090).
+fn auto_big_ops() {
+    // Operators with a DfNum on either side (Question 090).
+    check_big("big times a DfNum", df.big(rt(7)) * 3, 210000, 1);
+    check_big("DfNum times a big", 3 * df.big(rt(7)), 210000, 1);
+    check_big("big minus a DfNum", df.big(rt(7)) - rt(10), -300000, 0);
+    check_big("negated big", -df.big(rt(7)), -700000, 0);
+    let mut acc = df.big(rt(1));
+    acc *= 1000;
+    acc += df.big(rt(5));
+    check_big("big compound assignment", acc, 100500, 3);
+    check("big compared with a DfNum", df.big_sci(1, rt(20)) >= 1000 && df.big(rt(5)) == 5 && df.big(rt(5)) != 6);
+    check("big <= and >= on equal values", df.big(rt(5)) <= df.big(rt(5)) && df.big(rt(5)) >= df.big(rt(5)));
+    check_num("big ordering by Ord.cmp", df.big(rt(2)).(df.Ord).cmp(df.big(rt(3))), -1);
     check_num("big to_num", df.big_sci(1.5, rt(3)).to_num(), 1500);
     check_text("big display, small", df.big(rt(123456)).display(), "123456");
     check_text("big display, large", df.big_sci(1.23456, rt(57)).display(), "1.234e57");
@@ -194,19 +210,22 @@ fn auto_big() {
 fn auto_float() {
     check_num("f64 from 1", df.f64(rt(1)).bits, @df_raw(4607182418800017408));
     check_num("f64 from 0.1", df.f64(rt(1) / 10).bits, @df_raw(4591870180066957722));
-    check_num("f64 0.1 + 0.2 is not 0.3", df.f64(rt(1) / 10).add(df.f64(rt(2) / 10)).bits, @df_raw(4599075939470750516));
-    check_num("f64 1 / 3", df.f64(rt(1)).div(df.f64(rt(3))).bits, @df_raw(4599676419421066581));
-    check_num("f64 negative product", df.f64(rt(-5) / 2).mul(df.f64(rt(4))).bits, @df_raw(-4601552919265804288));
-    check_num("f64 overflow to infinity", df.f64_bits(@df_raw(9094988921128908188)).mul(df.f64_bits(@df_raw(4756540486875873280))).bits, @df_raw(9218868437227405312));
-    check("f64 NaN is not equal to itself", !df.f64(rt(0)).div(df.f64(rt(0))).eq(df.f64(rt(0)).div(df.f64(rt(0)))));
-    check("f64 -0 equals +0", df.f64(rt(0)).neg().eq(df.f64(rt(0))));
-    check("f64 compare negatives", df.f64(rt(-5)).lt(df.f64(rt(-2))));
-    check_num("f64 to_num", df.f64(rt(3) / 2).mul(df.f64(rt(2))).to_num(), 3);
-    check_text("f64 display, small", df.f64(rt(1)).div(df.f64(rt(3))).display(), "0.333");
+    check_num("f64 0.1 + 0.2 is not 0.3", (df.f64(rt(1) / 10) + df.f64(rt(2) / 10)).bits, @df_raw(4599075939470750516));
+    check_num("f64 1 / 3", (df.f64(rt(1)) / df.f64(rt(3))).bits, @df_raw(4599676419421066581));
+    check_num("f64 negative product", (df.f64(rt(-5) / 2) * df.f64(rt(4))).bits, @df_raw(-4601552919265804288));
+    check_num("f64 overflow to infinity", (df.f64_bits(@df_raw(9094988921128908188)) * df.f64_bits(@df_raw(4756540486875873280))).bits, @df_raw(9218868437227405312));
+    check("f64 NaN is not equal to itself", df.f64(rt(0)) / df.f64(rt(0)) != df.f64(rt(0)) / df.f64(rt(0)));
+    check("f64 -0 equals +0", -df.f64(rt(0)) == df.f64(rt(0)));
+    check("f64 compare negatives", df.f64(rt(-5)) < df.f64(rt(-2)));
+    let nan = df.f64(rt(0)) / df.f64(rt(0));
+    check("f64 NaN is unordered: not <=, not >=", !(nan <= df.f64(rt(1))) && !(nan >= df.f64(rt(1))));
+    check("f64 <= on equal values", df.f64(rt(2)) <= df.f64(rt(2)));
+    check_num("f64 to_num", (df.f64(rt(3) / 2) * df.f64(rt(2))).to_num(), 3);
+    check_text("f64 display, small", (df.f64(rt(1)) / df.f64(rt(3))).display(), "0.333");
     check_text("f64 display, large", df.f64(rt(2)).pow(rt(100)).display(), "1.267e30");
     check_num("f32 from 0.1", df.f32(rt(1) / 10).bits, @df_raw(1036831949));
-    check_num("f32 0.1 + 0.2 is 0.3", df.f32(rt(1) / 10).add(df.f32(rt(2) / 10)).bits, @df_raw(1050253722));
-    check_num("f32 1 / 3", df.f32(rt(1)).div(df.f32(rt(3))).bits, @df_raw(1051372203));
+    check_num("f32 0.1 + 0.2 is 0.3", (df.f32(rt(1) / 10) + df.f32(rt(2) / 10)).bits, @df_raw(1050253722));
+    check_num("f32 1 / 3", (df.f32(rt(1)) / df.f32(rt(3))).bits, @df_raw(1051372203));
     check_num("f32 rounds 2^24 + 1", df.f32(rt(16777217)).bits, @df_raw(1266679808));
 }
 
@@ -239,7 +258,7 @@ fn auto_storage(p: df.Player) {
 
     // A struct variable is one DF variable per field (bank.m, bank.e).
     bank.set(p, df.big_sci(2, rt(40)));
-    bank.set(p, bank.get(p).mul(df.big(rt(3))));
+    bank.set(p, bank.get(p) * rt(3));
     check_big("per-player Big variable", bank.get(p), 600000, 40);
 
     // A variable name built at runtime must resolve %var(...) when the
@@ -287,6 +306,7 @@ fn run_auto(p: df.Player) {
     auto_functions();
     auto_math();
     auto_big();
+    auto_big_ops();
     auto_float();
     auto_text();
     auto_storage(p);

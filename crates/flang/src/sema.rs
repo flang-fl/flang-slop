@@ -20,6 +20,8 @@ use crate::parser::parse_file;
 use crate::source::{Diag, SourceMap, Span};
 use crate::types::*;
 
+mod traits;
+
 pub const DF_STDLIB: &str = include_str!("../std/df.fl");
 
 pub enum Ctrl {
@@ -151,6 +153,9 @@ pub struct Compiler {
     pub sources: SourceMap,
     pub structs: Vec<StructInfo>,
     pub unions: Vec<UnionInfo>,
+    pub traits: Vec<TraitInfo>,
+    pub impls: Vec<ImplInfo>,
+    pending_impls: VecDeque<PendingImpl>,
     pub lists: Vec<Ty>,
     files: HashMap<PathBuf, Ty>,
     prelude: Env,
@@ -245,6 +250,9 @@ impl Compiler {
             sources: SourceMap::default(),
             structs: Vec::new(),
             unions: Vec::new(),
+            traits: Vec::new(),
+            impls: Vec::new(),
+            pending_impls: VecDeque::new(),
             lists: Vec::new(),
             files: HashMap::new(),
             prelude: prelude.clone(),
@@ -319,6 +327,10 @@ impl Compiler {
         let file = self.sources.add(name.clone(), path, text);
         let ast = parse_file(file, &self.sources.get(file).text.clone())?;
         let sid = self.structs.len() as u32;
+        let file_env = self.prelude.ns_child(sid);
+        for decl in ast.impls {
+            self.pending_impls.push_back(PendingImpl { decl, env: file_env.clone(), self_ty: None });
+        }
         let mut decls = IndexMap::new();
         for item in ast.items {
             let ident = item.name().clone();
@@ -334,7 +346,7 @@ impl Compiler {
             field_spans: Vec::new(),
             decls,
             cache: HashMap::new(),
-            env: Some(self.prelude.ns_child(sid)),
+            env: Some(file_env),
             is_file: true,
         });
         Ok(Ty::Struct(sid))
@@ -402,7 +414,7 @@ impl Compiler {
             Val::Int(_) => Ty::I32,
             Val::Float(_) => Ty::F64,
             Val::Str(_) => Ty::Str,
-            Val::Type(_) => Ty::Type,
+            Val::Type(_) | Val::Trait(_) => Ty::Type,
             Val::Func(_) | Val::Builtin(..) => Ty::Fn,
             Val::Struct(t, _) | Val::Union(t, _, _) | Val::Rt(t, _) => *t,
             Val::DfTarget => Ty::DfTarget,
@@ -430,6 +442,7 @@ impl Compiler {
             Val::DfTarget => "DfTarget".into(),
             Val::NativeTarget => "NativeTarget".into(),
             Val::Builtin(n, r) => format!("builtin {n} {}", self.key(r)),
+            Val::Trait(t) => format!("trait#{t}"),
         }
     }
 
@@ -581,6 +594,10 @@ impl Compiler {
             Val::Type(Ty::Union(uid)) if !self.unions[*uid as usize].named => {
                 self.unions[*uid as usize].name = name.to_owned();
                 self.unions[*uid as usize].named = true;
+            }
+            Val::Trait(tid) if !self.traits[*tid as usize].named => {
+                self.traits[*tid as usize].name = name.to_owned();
+                self.traits[*tid as usize].named = true;
             }
             _ => {}
         }
@@ -795,10 +812,12 @@ impl Compiler {
     fn expr(&mut self, e: &Expr, env: &Env, cx: &mut Cx, want: Option<Ty>) -> R<Val> {
         let v = self.expr_inner(e, env, cx, want)?;
         let at = match &e.kind {
+            // Operands passed to an operator's witness (traits.rs).
+            ExprKind::Ident(n) if n.starts_with('\u{1}') => None,
             ExprKind::Ident(_) | ExprKind::SelfType | ExprKind::Str(_) | ExprKind::Int(_) | ExprKind::Float(_) => Some(e.span),
             ExprKind::Field(_, f) => Some(f.span),
             ExprKind::Call(callee, _) => match &callee.kind {
-                ExprKind::Field(_, f) => Some(f.span),
+                ExprKind::Field(_, f) | ExprKind::QualField(_, _, f) => Some(f.span),
                 _ => Some(callee.span),
             },
             _ => None,
@@ -1008,6 +1027,13 @@ impl Compiler {
             ExprKind::Fn(decl) => Ok(Val::Func(Rc::new(FuncVal { decl: decl.clone(), env: env.clone() }))),
             ExprKind::StructType(decl) => self.make_struct(decl, env),
             ExprKind::UnionType(decl) => self.make_union(decl, env),
+            ExprKind::TraitType(decl) => {
+                self.traits.push(TraitInfo { name: "<anonymous trait>".into(), named: false, decl: decl.clone(), env: env.clone(), lang: None });
+                Ok(Val::Trait(self.traits.len() as u32 - 1))
+            }
+            ExprKind::QualField(_, _, field) => {
+                err(field.span, format!("a trait-qualified member is called: write `value.(Trait).{}(...)`", field.name))
+            }
             ExprKind::Builtin(name, args) => self.builtin(name, args, env, cx, span, want),
             ExprKind::Dfir(d) => self.dfir(d, env, cx, span),
         }
@@ -1196,7 +1222,17 @@ impl Compiler {
     }
 
     fn assign_rt(&mut self, place: Val, ty: Ty, op: Option<BinOp>, value: &Expr, env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
-        let rhs = self.expr(value, env, cx, Some(ty))?;
+        let want = if op.is_some() && traits::is_user_ty(ty) && is_num_literal(value) { Ty::DfNum } else { ty };
+        let rhs = self.expr(value, env, cx, Some(want))?;
+        if let Some(op) = op
+            && traits::is_user_ty(ty)
+        {
+            // `a op= b` is `a = a op b` through the operator's trait (Question 088).
+            let new = self.binary_vals(op, place.clone(), rhs, cx, span)?;
+            let new = self.coerce(new, ty, span)?;
+            self.assign_leaves(&place, new, ty, cx, span)?;
+            return Ok(Val::Unit);
+        }
         let rhs = self.coerce(rhs, ty, value.span)?;
         let Some(op) = op else {
             self.assign_leaves(&place, rhs, ty, cx, span)?;
@@ -1323,6 +1359,9 @@ impl Compiler {
                 return err(ident.span, format!("`{}` is declared twice", ident.name));
             }
         }
+        for d in &decl.impls {
+            self.pending_impls.push_back(PendingImpl { decl: d.clone(), env: senv.clone(), self_ty: Some(Ty::Struct(sid)) });
+        }
         self.structs.push(StructInfo {
             name: "<anonymous struct>".into(),
             named: false,
@@ -1371,6 +1410,9 @@ impl Compiler {
 
     fn unary(&mut self, op: UnOp, x: &Expr, env: &Env, cx: &mut Cx, want: Option<Ty>, span: Span) -> R<Val> {
         let v = self.expr(x, env, cx, want)?;
+        if op == UnOp::Neg && traits::is_user_ty(self.ty_of(&v)) {
+            return self.trait_neg(v, cx, span);
+        }
         match (op, v) {
             (UnOp::Neg, Val::Int(n)) => Ok(Val::Int(-n)),
             (UnOp::Neg, Val::Float(f)) => Ok(Val::Float(-f)),
@@ -1406,7 +1448,15 @@ impl Compiler {
         let lt = self.ty_of(&lv);
         let rwant = if matches!(lt, Ty::I32 | Ty::F64) && is_num_literal(l) { operand_want } else { Some(lt) };
         let rv = self.expr(r, env, cx, rwant)?;
+        let mut rv = rv;
         if self.ty_of(&rv) == Ty::DfNum && is_num_literal(l) && matches!(lt, Ty::I32 | Ty::F64) {
+            lv = self.expr(l, env, cx, Some(Ty::DfNum))?;
+        }
+        // Next to a user type, a number literal is a `DfNum` (`big * 2`, `2 * big`).
+        if traits::is_user_ty(self.ty_of(&lv)) && is_num_literal(r) {
+            rv = self.expr(r, env, cx, Some(Ty::DfNum))?;
+        }
+        if traits::is_user_ty(self.ty_of(&rv)) && is_num_literal(l) {
             lv = self.expr(l, env, cx, Some(Ty::DfNum))?;
         }
         let (lt, rt) = (self.ty_of(&lv), self.ty_of(&rv));
@@ -1430,6 +1480,9 @@ impl Compiler {
 
     fn binary_vals(&mut self, op: BinOp, lv: Val, rv: Val, cx: &mut Cx, span: Span) -> R<Val> {
         let (lt, rt) = (self.ty_of(&lv), self.ty_of(&rv));
+        if traits::is_user_ty(lt) || traits::is_user_ty(rt) {
+            return self.trait_binary(op, lv, rv, cx, span);
+        }
         // Compile-time folding: exact for integers (Question 039).
         match (&lv, &rv) {
             (Val::Int(a), Val::Int(b)) => {
@@ -1946,10 +1999,21 @@ impl Compiler {
     // ---- calls -------------------------------------------------------------
 
     fn call_expr(&mut self, callee: &Expr, args: &[Expr], env: &Env, cx: &mut Cx, span: Span, want: Option<Ty>) -> R<Val> {
+        if let ExprKind::QualField(base, tr, name) = &callee.kind {
+            return self.call_qualified(base, tr, name, args, env, cx, span);
+        }
         if let ExprKind::Field(base, name) = &callee.kind {
             let recv = self.expr(base, env, cx, None)?;
             if let Some(Ty::Struct(sid)) = Some(self.ty_of(&recv)).filter(|_| !matches!(recv, Val::Type(_))) {
                 let is_field = self.structs[sid as usize].fields.iter().any(|f| f.0 == name.name);
+                if !is_field && name.name != COMPLETION_SENTINEL && !self.structs[sid as usize].is_file {
+                    // Trait witnesses are members too (Question 031).
+                    let found = self.witnesses_named(Ty::Struct(sid), &name.name)?;
+                    if !found.is_empty() {
+                        let inherent = self.structs[sid as usize].decls.contains_key(&name.name);
+                        return self.call_witness(recv, base.span, inherent, found, name, args, env, cx, span);
+                    }
+                }
                 if !is_field && name.name != COMPLETION_SENTINEL
                     && let Some(item) = self.structs[sid as usize].decls.get(&name.name)
                 {
@@ -2233,7 +2297,9 @@ impl Compiler {
             "compile_error" => {
                 arity(1)?;
                 let msg = self.comp_str(&args[0], env, "the message")?;
-                err(span, msg)
+                let mut d = Diag::error(span, msg.to_string());
+                d.guard = true;
+                Err(Ctrl::Err(d))
             }
             "compile_log" => {
                 let mut parts = Vec::new();
@@ -2297,6 +2363,22 @@ impl Compiler {
                     return Ok(self.rebuild(ty, &mut vals.into_iter()));
                 }
                 Ok(Val::rt(ty, DfItem::Var { name: var_name, scope }, true))
+            }
+            // Marks a std trait as the one an operator uses: `@lang("Add", trait ...)`.
+            "lang" => {
+                arity(2)?;
+                let which = self.comp_str(&args[0], env, "an operator trait name")?;
+                let Some(&lang) = traits::LANG_TRAITS.iter().find(|n| **n == which.as_str()) else {
+                    return err(args[0].span, format!("`{which}` is not an operator trait; expected one of {}", traits::LANG_TRAITS.join(", ")));
+                };
+                let Val::Trait(tid) = self.expr(&args[1], env, &mut Cx::comp(), None)? else {
+                    return err(args[1].span, "`@lang` marks a trait");
+                };
+                if self.traits.iter().any(|t| t.lang == Some(lang)) {
+                    return err(span, format!("another trait is already the `{lang}` operator trait"));
+                }
+                self.traits[tid as usize].lang = Some(lang);
+                Ok(Val::Trait(tid))
             }
             "df_raw" => {
                 // A DF number by its raw 64-bit value (thousandths): `@df_raw(1)` is
@@ -2740,6 +2822,7 @@ impl Compiler {
                 if decl.comp_only || decl.params.iter().any(|p| p.comp) || reached.contains(&f.id()) || !checked.insert(f.id()) {
                     continue;
                 }
+                let (diags_before, recovered_before) = (diags.len(), self.recovered.len());
                 if decl.inline {
                     if let Err(d) = self.check_inline(&f) {
                         diags.push(d);
@@ -2769,11 +2852,20 @@ impl Compiler {
                         }
                     }
                 }
+                // Checked without a caller, a function can trip a `@compile_error`
+                // guard written in its own body for some of its callers (`cancel()`
+                // on an event that cannot be cancelled); a real call reports it.
+                let own_guard = |d: &Diag| d.guard && d.span.is_some_and(|s| s.file == decl.span.file && s.lo >= decl.span.lo && s.hi <= decl.span.hi);
+                let kept: Vec<Diag> = diags.drain(diags_before..).filter(|d| !own_guard(d)).collect();
+                diags.extend(kept);
+                let kept: Vec<Diag> = self.recovered.drain(recovered_before..).filter(|d| !own_guard(d)).collect();
+                self.recovered.extend(kept);
                 if self.completion.is_some() {
                     return diags;
                 }
             }
         }
+        diags.extend(self.check_impls());
         diags
     }
 
@@ -2935,8 +3027,9 @@ fn contains_return(b: &Block) -> bool {
     fn expr(e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Return(_) => true,
-            ExprKind::Fn(_) | ExprKind::StructType(_) | ExprKind::UnionType(_) => false,
+            ExprKind::Fn(_) | ExprKind::StructType(_) | ExprKind::UnionType(_) | ExprKind::TraitType(_) => false,
             ExprKind::Field(x, _) | ExprKind::Unary(_, x) => expr(x),
+            ExprKind::QualField(x, _, _) => expr(x),
             ExprKind::Call(f, args) => expr(f) || args.iter().any(expr),
             ExprKind::StructLit(p, fields) => expr(p) || fields.iter().any(|(_, v)| expr(v)),
             ExprKind::Variant(_, p) => p.as_deref().is_some_and(expr),

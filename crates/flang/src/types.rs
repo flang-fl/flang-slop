@@ -7,7 +7,7 @@ use std::rc::Rc;
 use indexmap::IndexMap;
 use num_bigint::BigInt;
 
-use crate::ast::{FnDecl, Item};
+use crate::ast::{FnDecl, ImplDecl, Item, TraitDecl};
 use crate::df::ir::{Action, Item as DfItem};
 use crate::source::Span;
 
@@ -66,6 +66,35 @@ pub struct StructInfo {
     /// Scope that declarations are evaluated in (contains `Self`).
     pub env: Option<Env>,
     pub is_file: bool,
+}
+
+pub struct TraitInfo {
+    pub name: String,
+    pub named: bool,
+    pub decl: Rc<TraitDecl>,
+    /// Scope the trait was declared in (its member types and defaults resolve here).
+    pub env: Env,
+    /// The operator trait this is, marked with `@lang` in the standard library.
+    pub lang: Option<&'static str>,
+}
+
+/// A resolved `impl`: the witnesses a type gives for a trait (Question 030).
+pub struct ImplInfo {
+    pub self_ty: Ty,
+    pub trait_id: u32,
+    /// The trait's type arguments, defaults filled in (Question 090).
+    pub args: Vec<Ty>,
+    /// Every trait member: the given witness, or the trait's default.
+    pub members: IndexMap<String, Rc<FuncVal>>,
+    pub span: Span,
+}
+
+/// An `impl` block whose trait and type are not evaluated yet.
+pub struct PendingImpl {
+    pub decl: Rc<ImplDecl>,
+    pub env: Env,
+    /// Known for `impl` blocks inside a type's body.
+    pub self_ty: Option<Ty>,
 }
 
 pub struct UnionInfo {
@@ -157,6 +186,8 @@ pub enum Val {
     Rt(Ty, Opd),
     DfTarget,
     NativeTarget,
+    /// A trait (index into `Compiler::traits`).
+    Trait(u32),
     /// A compiler-implemented method bound to its receiver.
     Builtin(&'static str, Box<Val>),
 }

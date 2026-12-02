@@ -15,6 +15,34 @@ pub struct Ident {
 #[derive(Clone, Debug)]
 pub struct File {
     pub items: Vec<Item>,
+    /// `impl Trait for Type { ... }` blocks (Question 089).
+    pub impls: Vec<Rc<ImplDecl>>,
+}
+
+/// `impl Trait { ... }` inside a type's definition, or
+/// `impl Trait for Type { ... }` at file level (Question 089).
+#[derive(Debug)]
+pub struct ImplDecl {
+    pub trait_expr: Expr,
+    pub self_ty: Option<Expr>,
+    pub items: Vec<Item>,
+    pub span: Span,
+}
+
+/// `trait(Param: type = Default) { fn member(...) -> T; ... }`
+#[derive(Debug)]
+pub struct TraitDecl {
+    pub params: Vec<(Ident, Option<Expr>)>,
+    pub members: Vec<TraitMember>,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub struct TraitMember {
+    pub name: Ident,
+    pub decl: Rc<FnDecl>,
+    /// Written with a body: the default used when an `impl` gives no witness.
+    pub has_default: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -55,6 +83,7 @@ pub struct FnDecl {
 pub struct StructDecl {
     pub fields: Vec<(Ident, Expr)>,
     pub decls: Vec<Item>,
+    pub impls: Vec<Rc<ImplDecl>>,
     pub span: Span,
 }
 
@@ -176,6 +205,8 @@ pub enum ExprKind {
     Ident(String),
     SelfType,
     Field(Box<Expr>, Ident),
+    /// `value.(Trait).member` (Question 033).
+    QualField(Box<Expr>, Box<Expr>, Ident),
     Call(Box<Expr>, Vec<Expr>),
     StructLit(Box<Expr>, Vec<(Ident, Expr)>),
     /// `.Name` / `.Name(payload)`, typed by context.
@@ -193,6 +224,7 @@ pub enum ExprKind {
     Fn(Rc<FnDecl>),
     StructType(Rc<StructDecl>),
     UnionType(Rc<UnionDecl>),
+    TraitType(Rc<TraitDecl>),
     Builtin(Ident, Vec<Expr>),
     Dfir(Box<DfirExpr>),
 }

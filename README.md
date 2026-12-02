@@ -30,6 +30,26 @@ cargo run -p flang -- build examples/coin_rush.fl --place   # places them on you
 
 The standard library is written in flang: [`crates/flang/std/df_core.fl`](crates/flang/std/df_core.fl) plus event types generated from the action dump by `scripts/gen_df_events.py` (`scripts/gen_df_std.sh` assembles `std/df.fl`). Everything in it is provisional; see `design/001_Design.md` and questions 077–081.
 
+### Traits and operators
+
+A type gets operators by implementing the standard library's operator traits (questions 084, 088–090). Their names and the syntax below are provisional:
+
+```flang
+comp V2 = struct {
+    x: DfNum,
+    y: DfNum,
+    impl df.Add { fn add(self: Self, o: Self) -> Self { V2 { x = self.x + o.x, y = self.y + o.y } } }
+    // The right operand's type is a trait argument: `v * 2`.
+    impl df.Mul(DfNum) { inline fn mul(self: Self, k: DfNum) -> Self { V2 { x = self.x * k, y = self.y * k } } }
+    // `==` and `!=` (`ne` has a default); `<`, `<=`, `>`, `>=` come from `df.PartialOrd.partial_cmp`.
+    impl df.PartialEq { inline fn eq(self: Self, o: Self) -> bool { self.x == o.x && self.y == o.y } }
+};
+// For a type defined elsewhere, or a left operand of another type (`2 * v`):
+impl df.Mul(V2, V2) for DfNum { inline fn mul(self: DfNum, v: V2) -> V2 { v * self } }
+```
+
+Traits are declared as values: `comp Scale = trait(Rhs: type = Self) { fn scale(self: Self, by: Rhs) -> Self; };`. A member written with a body is a default that an `impl` may replace. Every member without a default needs a witness in the `impl` block. Trait members can be called as methods (`v.add(w)`) when the name is unambiguous; otherwise name the trait: `v.(df.Mul(DfNum)).mul(2)`. `a += b` is `a = a + b`. `df.Big`, `df.F64` and `df.F32` implement the arithmetic and comparison traits; `df.Big` also takes a `DfNum` on either side (`coins * 2`, `2 * coins`, `coins >= 1000`).
+
 ## Repository layout
 
 - `crates/flang` — compiler library and `flang` CLI.

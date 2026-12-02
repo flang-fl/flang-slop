@@ -71,6 +71,7 @@ The two failures were test problems, now fixed:
 ### Pending (not yet run in game)
 
 - `df.F64` and `df.F32` bit patterns in `auto_float` (these also check DF's 64-bit Bitwise behaviour and raw number literals).
+- Operators through std traits in `auto_big_ops` (`big * 3`, `3 * big`, `+=`, `big >= 1000`, `!=`, `big.(df.Ord).cmp(...)`) and NaN ordering in `auto_float`. The same expressions were checked in `scripts/float_check/dfsim.py`.
 - `df.Big` checks in `auto_big`, and a per-player `df.Big` variable in `auto_storage`. Expected digits for `1.15^1000` come from a Python model of DF numbers (3 decimals, truncating multiply and divide, truncated logarithms) with the same algorithm.
 - Spawned process arguments, now passed through the Start Process chest.
 

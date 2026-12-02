@@ -301,6 +301,42 @@ inline fn contains(text: DfString, part: DfString) -> bool {
 
 inline fn debug(message: DfStyled) { @dfir control "PrintDebug" args(message); }
 
+// ---- operator traits (Questions 084, 088, 090) ----------------------------
+//
+// `@lang` tells the compiler which trait an operator uses (std only).
+// A type gets an operator by implementing its trait: `impl Add { ... }` in
+// its own definition, or `impl Add for Type { ... }` elsewhere. `Rhs` is the
+// right operand's type and `Out` the result's. The names, and representing an
+// ordering as a DfNum, are provisional (Question 088 leaves them open).
+
+// -1 less, 0 equal, 1 greater, 2 unordered (a comparison with NaN).
+comp Ordering = DfNum;
+
+comp Add = @lang("Add", trait(Rhs: type = Self, Out: type = Self) { fn add(self: Self, other: Rhs) -> Out; });
+comp Sub = @lang("Sub", trait(Rhs: type = Self, Out: type = Self) { fn sub(self: Self, other: Rhs) -> Out; });
+comp Mul = @lang("Mul", trait(Rhs: type = Self, Out: type = Self) { fn mul(self: Self, other: Rhs) -> Out; });
+comp Div = @lang("Div", trait(Rhs: type = Self, Out: type = Self) { fn div(self: Self, other: Rhs) -> Out; });
+comp Rem = @lang("Rem", trait(Rhs: type = Self, Out: type = Self) { fn rem(self: Self, other: Rhs) -> Out; });
+comp Neg = @lang("Neg", trait { fn neg(self: Self) -> Self; });
+
+// `==` and `!=`.
+comp PartialEq = @lang("PartialEq", trait(Rhs: type = Self) {
+    fn eq(self: Self, other: Rhs) -> bool;
+    inline fn ne(self: Self, other: Rhs) -> bool { !eq(self, other) }
+});
+// `eq` is a total equivalence (every value equals itself; not so for NaN).
+comp Eq = trait {};
+// `<`, `<=`, `>`, `>=`: from `partial_cmp`, each overridable.
+comp PartialOrd = @lang("PartialOrd", trait(Rhs: type = Self) {
+    fn partial_cmp(self: Self, other: Rhs) -> Ordering;
+    inline fn lt(self: Self, other: Rhs) -> bool { partial_cmp(self, other) == -1 }
+    inline fn le(self: Self, other: Rhs) -> bool { let c = partial_cmp(self, other); c == -1 || c == 0 }
+    inline fn gt(self: Self, other: Rhs) -> bool { partial_cmp(self, other) == 1 }
+    inline fn ge(self: Self, other: Rhs) -> bool { let c = partial_cmp(self, other); c == 0 || c == 1 }
+});
+// A total order: never unordered (sorting, ordered keys).
+comp Ord = trait { fn cmp(self: Self, other: Self) -> Ordering; };
+
 // ---- big numbers (Question 083) ---------------------------------------------
 //
 // A number of any size with 6 significant digits, for values beyond DfNum's
@@ -316,22 +352,51 @@ comp Big = struct {
     m: DfNum,
     e: DfNum,
 
-    fn add(self: Self, other: Self) -> Self {
-        if self.e >= other.e { big_add_sorted(self, other) } else { big_add_sorted(other, self) }
+    impl Add {
+        fn add(self: Self, other: Self) -> Self {
+            if self.e >= other.e { big_add_sorted(self, other) } else { big_add_sorted(other, self) }
+        }
     }
-    fn sub(self: Self, other: Self) -> Self { self.add(other.neg()) }
-    // The product of two mantissas has 11 or 12 digits, so no digit search is needed.
-    fn mul(self: Self, other: Self) -> Self {
-        let p = self.m * other.m;
-        if p == 0 { big_parts(0, BIG_ZERO_E) } else { big_fit(p / 100000, self.e + other.e) }
+    impl Sub { fn sub(self: Self, other: Self) -> Self { self + -other } }
+    impl Mul {
+        // The product of two mantissas has 11 or 12 digits, so no digit search is needed.
+        fn mul(self: Self, other: Self) -> Self {
+            let p = self.m * other.m;
+            if p == 0 { big_parts(0, BIG_ZERO_E) } else { big_fit(p / 100000, self.e + other.e) }
+        }
     }
-    // Division by zero stops the code line (DF's own behaviour).
-    fn div(self: Self, other: Self) -> Self {
-        // Scale the dividend so the quotient keeps 6 digits: m1 * 10^6 < 10^12.
-        let q = self.m * 1000000 / other.m;
-        if q == 0 { big_parts(0, BIG_ZERO_E) } else { big_fit(q, self.e - other.e - 1) }
+    impl Div {
+        // Division by zero stops the code line (DF's own behaviour).
+        fn div(self: Self, other: Self) -> Self {
+            // Scale the dividend so the quotient keeps 6 digits: m1 * 10^6 < 10^12.
+            let q = self.m * 1000000 / other.m;
+            if q == 0 { big_parts(0, BIG_ZERO_E) } else { big_fit(q, self.e - other.e - 1) }
+        }
     }
-    inline fn neg(self: Self) -> Self { big_parts(0 - self.m, self.e) }
+    impl Neg { inline fn neg(self: Self) -> Self { big_parts(0 - self.m, self.e) } }
+    // With a DfNum on the right: `coins * 2`, `price + bonus`.
+    impl Add(DfNum) { inline fn add(self: Self, other: DfNum) -> Self { self + big(other) } }
+    impl Sub(DfNum) { inline fn sub(self: Self, other: DfNum) -> Self { self - big(other) } }
+    impl Mul(DfNum) { inline fn mul(self: Self, other: DfNum) -> Self { self * big(other) } }
+    impl Div(DfNum) { inline fn div(self: Self, other: DfNum) -> Self { self / big(other) } }
+
+    // Values are normalized, so equal values have equal parts.
+    impl PartialEq { inline fn eq(self: Self, other: Self) -> bool { self.m == other.m && self.e == other.e } }
+    impl Eq {}
+    impl PartialOrd {
+        inline fn partial_cmp(self: Self, other: Self) -> Ordering { big_cmp(self, other) }
+        // Never unordered, so one comparison block instead of two.
+        inline fn le(self: Self, other: Self) -> bool { big_cmp(self, other) <= 0 }
+        inline fn ge(self: Self, other: Self) -> bool { big_cmp(self, other) >= 0 }
+    }
+    impl Ord { inline fn cmp(self: Self, other: Self) -> Ordering { big_cmp(self, other) } }
+    impl PartialEq(DfNum) { inline fn eq(self: Self, other: DfNum) -> bool { self == big(other) } }
+    impl PartialOrd(DfNum) {
+        inline fn partial_cmp(self: Self, other: DfNum) -> Ordering { big_cmp(self, big(other)) }
+        inline fn le(self: Self, other: DfNum) -> bool { big_cmp(self, big(other)) <= 0 }
+        inline fn ge(self: Self, other: DfNum) -> bool { big_cmp(self, big(other)) >= 0 }
+    }
+
     // (The method names `abs` and `pow` hide the DfNum functions inside this
     // struct, so those bodies live in `big_abs` and `big_pow` below.)
     inline fn abs(self: Self) -> Self { big_abs(self) }
@@ -343,11 +408,6 @@ comp Big = struct {
 
     fn is_zero(self: Self) -> bool { self.m == 0 }
     fn is_negative(self: Self) -> bool { self.m < 0 }
-    fn eq(self: Self, other: Self) -> bool { self.m == other.m && self.e == other.e }
-    inline fn lt(self: Self, other: Self) -> bool { big_cmp(self, other) < 0 }
-    inline fn le(self: Self, other: Self) -> bool { big_cmp(self, other) <= 0 }
-    inline fn gt(self: Self, other: Self) -> bool { big_cmp(self, other) > 0 }
-    inline fn ge(self: Self, other: Self) -> bool { big_cmp(self, other) >= 0 }
 
     // The value as a DfNum: exact to 3 decimals while it fits (|value| below
     // about 9.2e15); smaller than 0.001 gives 0.
@@ -366,6 +426,12 @@ comp Big = struct {
         text
     }
 };
+
+// With a DfNum on the left: `2 * coins` (Question 090).
+impl Add(Big, Big) for DfNum { inline fn add(self: DfNum, other: Big) -> Big { big(self) + other } }
+impl Sub(Big, Big) for DfNum { inline fn sub(self: DfNum, other: Big) -> Big { big(self) - other } }
+impl Mul(Big, Big) for DfNum { inline fn mul(self: DfNum, other: Big) -> Big { big(self) * other } }
+impl Div(Big, Big) for DfNum { inline fn div(self: DfNum, other: Big) -> Big { big(self) / other } }
 
 // `e` of zero: far below any real exponent, so adding zero keeps the other side.
 comp BIG_ZERO_E: DfNum = -1000000000;
@@ -406,11 +472,11 @@ fn big_pow(x: Big, n: DfNum) -> Big {
     let mut k = floor(abs(n));
     let mut result = big(1);
     while k > 0 {
-        if k % 2 == 1 { result = result.mul(base); }
-        base = base.mul(base);
+        if k % 2 == 1 { result = result * base; }
+        base = base * base;
         k = floor(k / 2);
     }
-    if n < 0 { big(1).div(result) } else { result }
+    if n < 0 { big(1) / result } else { result }
 }
 
 fn big_to_num(x: Big) -> DfNum {
@@ -684,22 +750,21 @@ comp F64_THOUSAND: DfNum = @df_raw(4652007308841189376);
 comp F64 = struct {
     bits: DfNum,
 
-    inline fn add(self: Self, other: Self) -> Self { F64 { bits = f64_add(self.bits, other.bits) } }
-    inline fn sub(self: Self, other: Self) -> Self { F64 { bits = f64_add(self.bits, raw_xor(other.bits, RAW_MIN)) } }
-    inline fn mul(self: Self, other: Self) -> Self { F64 { bits = f64_mul(self.bits, other.bits) } }
-    inline fn div(self: Self, other: Self) -> Self { F64 { bits = f64_div(self.bits, other.bits) } }
-    inline fn neg(self: Self) -> Self { F64 { bits = raw_xor(self.bits, RAW_MIN) } }
+    impl Add { inline fn add(self: Self, other: Self) -> Self { F64 { bits = f64_add(self.bits, other.bits) } } }
+    impl Sub { inline fn sub(self: Self, other: Self) -> Self { F64 { bits = f64_add(self.bits, raw_xor(other.bits, RAW_MIN)) } } }
+    impl Mul { inline fn mul(self: Self, other: Self) -> Self { F64 { bits = f64_mul(self.bits, other.bits) } } }
+    impl Div { inline fn div(self: Self, other: Self) -> Self { F64 { bits = f64_div(self.bits, other.bits) } } }
+    impl Neg { inline fn neg(self: Self) -> Self { F64 { bits = raw_xor(self.bits, RAW_MIN) } } }
+    // IEEE comparisons: false whenever a NaN is involved; -0 equals +0.
+    // Only the partial traits: NaN is not equal to itself (Question 088).
+    impl PartialEq { inline fn eq(self: Self, other: Self) -> bool { f64_cmp(self.bits, other.bits) == 0 } }
+    impl PartialOrd { inline fn partial_cmp(self: Self, other: Self) -> Ordering { f64_cmp(self.bits, other.bits) } }
+
     inline fn abs(self: Self) -> Self { F64 { bits = raw_and(self.bits, RAW_MAX) } }
     // To a whole-number power, by repeated squaring (not correctly rounded).
     inline fn pow(self: Self, n: DfNum) -> Self { F64 { bits = f64_powi(self.bits, n) } }
 
     inline fn is_nan(self: Self) -> bool { raw_and(self.bits, RAW_MAX) > F64_INF }
-    // IEEE comparisons: false whenever a NaN is involved; -0 equals +0.
-    inline fn eq(self: Self, other: Self) -> bool { f64_cmp(self.bits, other.bits) == 0 }
-    inline fn lt(self: Self, other: Self) -> bool { f64_cmp(self.bits, other.bits) == -1 }
-    inline fn le(self: Self, other: Self) -> bool { float_le(f64_cmp(self.bits, other.bits)) }
-    inline fn gt(self: Self, other: Self) -> bool { f64_cmp(self.bits, other.bits) == 1 }
-    inline fn ge(self: Self, other: Self) -> bool { float_le(0 - f64_cmp(self.bits, other.bits)) }
 
     // The value as a DfNum, as DF converts a Java double: `(long)(v * 1000)`
     // thousandths, truncated; NaN is 0 and values out of range saturate.
@@ -1151,20 +1216,20 @@ comp F32_THOUSAND: DfNum = @df_raw(1148846080);
 comp F32 = struct {
     bits: DfNum,
 
-    inline fn add(self: Self, other: Self) -> Self { F32 { bits = f32_add(self.bits, other.bits) } }
-    inline fn sub(self: Self, other: Self) -> Self { F32 { bits = f32_add(self.bits, raw_xor(other.bits, F32_SIGN)) } }
-    inline fn mul(self: Self, other: Self) -> Self { F32 { bits = f32_mul(self.bits, other.bits) } }
-    inline fn div(self: Self, other: Self) -> Self { F32 { bits = f32_div(self.bits, other.bits) } }
-    inline fn neg(self: Self) -> Self { F32 { bits = raw_xor(self.bits, F32_SIGN) } }
+    impl Add { inline fn add(self: Self, other: Self) -> Self { F32 { bits = f32_add(self.bits, other.bits) } } }
+    impl Sub { inline fn sub(self: Self, other: Self) -> Self { F32 { bits = f32_add(self.bits, raw_xor(other.bits, F32_SIGN)) } } }
+    impl Mul { inline fn mul(self: Self, other: Self) -> Self { F32 { bits = f32_mul(self.bits, other.bits) } } }
+    impl Div { inline fn div(self: Self, other: Self) -> Self { F32 { bits = f32_div(self.bits, other.bits) } } }
+    impl Neg { inline fn neg(self: Self) -> Self { F32 { bits = raw_xor(self.bits, F32_SIGN) } } }
+    // IEEE comparisons: false whenever a NaN is involved; -0 equals +0.
+    // Only the partial traits: NaN is not equal to itself (Question 088).
+    impl PartialEq { inline fn eq(self: Self, other: Self) -> bool { f32_cmp(self.bits, other.bits) == 0 } }
+    impl PartialOrd { inline fn partial_cmp(self: Self, other: Self) -> Ordering { f32_cmp(self.bits, other.bits) } }
+
     inline fn abs(self: Self) -> Self { F32 { bits = raw_and(self.bits, F32_MAG) } }
     inline fn pow(self: Self, n: DfNum) -> Self { F32 { bits = f32_powi(self.bits, n) } }
 
     inline fn is_nan(self: Self) -> bool { raw_and(self.bits, F32_MAG) > F32_INF }
-    inline fn eq(self: Self, other: Self) -> bool { f32_cmp(self.bits, other.bits) == 0 }
-    inline fn lt(self: Self, other: Self) -> bool { f32_cmp(self.bits, other.bits) == -1 }
-    inline fn le(self: Self, other: Self) -> bool { float_le(f32_cmp(self.bits, other.bits)) }
-    inline fn gt(self: Self, other: Self) -> bool { f32_cmp(self.bits, other.bits) == 1 }
-    inline fn ge(self: Self, other: Self) -> bool { float_le(0 - f32_cmp(self.bits, other.bits)) }
 
     // Exact widening to F64.
     inline fn to_f64(self: Self) -> F64 { F64 { bits = f32_to_f64(self.bits) } }

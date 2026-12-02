@@ -41,6 +41,10 @@ pub enum Tok {
     Struct,
     #[token("union")]
     Union,
+    #[token("trait")]
+    Trait,
+    #[token("impl")]
+    Impl,
     #[token("true")]
     True,
     #[token("false")]

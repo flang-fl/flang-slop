@@ -27,6 +27,9 @@ pub fn compile_df(path: &Path) -> Result<Compiler, (Compiler, Diag)> {
             compiler.warnings.push(Diag::global("`build` registered no DiamondFire handlers"));
         }
         compiler.lower()?;
+        if let Some(d) = compiler.check_impls().into_iter().next() {
+            return Err(d);
+        }
         for line in &mut compiler.lines {
             df::ir::optimize(line);
         }

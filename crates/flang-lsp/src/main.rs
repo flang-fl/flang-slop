@@ -36,7 +36,7 @@ use text::{offset_to_position, path_to_uri, position_to_offset, uri_to_path};
 
 const KEYWORDS: &[&str] = &[
     "fn", "comp", "inline", "let", "mut", "if", "else", "while", "for", "in", "break", "continue", "return", "match",
-    "struct", "union", "true", "false", "Self",
+    "struct", "union", "trait", "impl", "true", "false", "Self",
 ];
 
 const BUILTINS: &[(&str, &str)] = &[
@@ -860,6 +860,7 @@ fn scope_names(before: &str) -> Vec<Local> {
                 {
                     let kind = match toks.get(j + 2) {
                         Some(Tok::Struct | Tok::Union) => CompletionItemKind::STRUCT,
+                        Some(Tok::Trait) => CompletionItemKind::INTERFACE,
                         Some(Tok::Fn | Tok::Comp | Tok::Inline) => CompletionItemKind::FUNCTION,
                         _ => CompletionItemKind::VARIABLE,
                     };
