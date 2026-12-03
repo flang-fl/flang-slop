@@ -189,10 +189,11 @@ comp Player = struct {
         @dfir player_action "MovementAttribute" args(value) tags("Attribute" = "Water movement efficiency", "Value Type" = "Direct");
         reset_selection();
     }
-    // Shows or updates boss bar `slot` (1-9) as `current / max`.
-    inline fn boss_bar(self: Player, title: DfStyled, current: DfNum, max: DfNum, slot: DfNum) {
+    // Shows or updates boss bar `slot` (1-9) as `current / max`. The color
+    // may be a runtime value (purple if it names no color).
+    inline fn boss_bar(self: Player, title: DfStyled, current: DfNum, max: DfNum, slot: DfNum, color: BossBarColor) {
         self.select();
-        @dfir player_action "SetBossBar" args(title, current, max, slot) tags(..default);
+        @dfir player_action "SetBossBar" args(title, current, max, slot) tags("Bar Color" = color, ..default);
         reset_selection();
     }
     // ---- menus ----
@@ -493,6 +494,17 @@ comp DictMethods = @lang("DfDict", comp fn(K: type, V: type) -> type { struct {
 
 // The Ordering of a -1 / 0 / 1 comparison number.
 inline fn ordering(c: DfNum) -> Ordering { if c < 0 { .Less } else if c == 0 { .Equal } else { .Greater } }
+
+// A boss bar's color; each value is DiamondFire's option name.
+comp BossBarColor = enum DfString {
+    Red = "Red";
+    Purple = "Purple";
+    Pink = "Pink";
+    Blue = "Blue";
+    Green = "Green";
+    Yellow = "Yellow";
+    White = "White";
+};
 
 comp Add = @lang("Add", trait(Rhs: type = Self) { comp Out: type = Self; fn add(self: Self, other: Rhs) -> Out; });
 comp Sub = @lang("Sub", trait(Rhs: type = Self) { comp Out: type = Self; fn sub(self: Self, other: Rhs) -> Out; });

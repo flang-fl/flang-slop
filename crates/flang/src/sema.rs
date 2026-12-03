@@ -3465,15 +3465,45 @@ impl Compiler {
             return err(span, format!("`{block} {}` arguments: {msg}", d.action));
         }
         let mut tags = Vec::new();
-        for (name, option, tspan) in &d.tags {
+        for (name, value, tspan) in &d.tags {
             let Some(tag) = spec.tags.iter().find(|t| &t.name == name) else {
                 let known: Vec<_> = spec.tags.iter().map(|t| format!("\"{}\"", t.name)).collect();
                 return err(*tspan, format!("`{}` has no tag \"{name}\" (tags: {})", d.action, if known.is_empty() { "none".into() } else { known.join(", ") }));
             };
-            if !tag.options.contains(option) {
+            // An option named at compile time, matched as DiamondFire does
+            // (exactly or in lower case), or text that names one at runtime.
+            let known = |option: &str| tag.options.iter().find(|o| *o == option || o.to_lowercase() == option).cloned();
+            let option = match value {
+                TagValue::Option(o) => o.clone(),
+                TagValue::Expr(e) => {
+                    let v = self.expr(e, env, cx, Some(Ty::DfString))?;
+                    let v = match v {
+                        Val::Union(ty, _, None) | Val::RtUnion(ty, _) if self.enum_codes(ty).is_some() => self.enum_value(v, e.span)?,
+                        v => v,
+                    };
+                    match v {
+                        Val::Str(s) => s.to_string(),
+                        Val::Rt(Ty::DfString, Opd::Item { item: DfItem::Txt(t), .. }) if !t.contains("%var(") && !t.contains('%') => t,
+                        v @ Val::Rt(Ty::DfString, _) => {
+                            // Runtime text: DiamondFire reads the option from a
+                            // variable; the default applies when it names none.
+                            let (item, _, _) = self.item_of(v, cx, e.span)?;
+                            let local = format!("~tag.{name}");
+                            cx.action(set_var("=", vec![DfItem::Var { name: local.clone(), scope: DfScope::Local }, item]));
+                            tags.push((tag.name.clone(), crate::df::ir::tag_with_var(&tag.default, &local), tag.slot));
+                            continue;
+                        }
+                        other => {
+                            let t = self.ty_of(&other);
+                            return err(e.span, format!("a tag's value is text naming an option, not `{}`", self.ty_name(t)));
+                        }
+                    }
+                }
+            };
+            let Some(option) = known(&option) else {
                 return err(*tspan, format!("tag \"{name}\" has no option \"{option}\" (options: {})", tag.options.join(", ")));
-            }
-            tags.push((tag.name.clone(), option.clone(), tag.slot));
+            };
+            tags.push((tag.name.clone(), option, tag.slot));
         }
         let missing: Vec<_> = spec.tags.iter().filter(|t| !tags.iter().any(|(n, _, _)| *n == t.name)).collect();
         if !missing.is_empty() {

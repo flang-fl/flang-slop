@@ -547,7 +547,7 @@ fn show_step(p: df.Player) {
         p.set_walk_speed(0.03);
         ask(p, "walk speed", "Walk around: are you much slower than normal? (it resets after you answer)");
     } else if s == 11 {
-        p.boss_bar("<aqua>Oxygen", 30, 100, 1);
+        p.boss_bar("<aqua>Oxygen", 30, 100, 1, .Blue);
         ask(p, "boss bar", "Is there an \"Oxygen\" boss bar about one third full?");
     } else if s == 12 {
         p.send("<gray>counting down…");

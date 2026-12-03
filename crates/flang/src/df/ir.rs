@@ -28,6 +28,22 @@ pub fn bucket_name(name: &str, key: &str, namespace: &str) -> String {
     format!("{name}{BUCKET_SEP}{key}{BUCKET_SEP}{namespace}")
 }
 
+/// A tag option whose value comes from a variable at runtime: `option` is
+/// used when the variable doesn't name an option. The variable is a local
+/// one written just before the action, so passes that only look at
+/// arguments never drop or rename it.
+pub fn tag_with_var(option: &str, local_var: &str) -> String {
+    format!("{option}{BUCKET_SEP}{local_var}")
+}
+
+/// Splits a tag option into (option, variable driving it, if any).
+pub fn split_tag(option: &str) -> (&str, Option<&str>) {
+    match option.split_once(BUCKET_SEP) {
+        Some((o, v)) => (o, Some(v)),
+        None => (option, None),
+    }
+}
+
 /// Splits a [`bucket_name`] into (name, key, namespace).
 pub fn split_bucket_name(packed: &str) -> (&str, &str, &str) {
     let mut parts = packed.splitn(3, BUCKET_SEP);
@@ -185,12 +201,13 @@ impl Action {
         let mut items: Vec<Json> =
             self.args.iter().enumerate().map(|(slot, item)| json!({ "item": item.to_json(), "slot": slot })).collect();
         for (tag, option, slot) in &self.tags {
+            let (option, var) = split_tag(option);
+            let mut data = json!({ "option": option, "tag": tag, "action": self.action, "block": self.block });
+            if let Some(v) = var {
+                data["variable"] = Item::Var { name: v.to_owned(), scope: Scope::Local }.to_json();
+            }
             items.push(json!({
-                "item": {
-                    "id": "bl_tag",
-                    "data": { "option": option, "tag": tag, "action": self.action, "block": self.block },
-                    "version": dump().version("bl_tag")
-                },
+                "item": { "id": "bl_tag", "data": data, "version": dump().version("bl_tag") },
                 "slot": slot
             }));
         }
@@ -239,7 +256,14 @@ impl Action {
             let _ = write!(
                 s,
                 " [{}]",
-                custom.iter().map(|(n, o, _)| format!("{n}={o}")).collect::<Vec<_>>().join(", ")
+                custom
+                    .iter()
+                    .map(|(n, o, _)| match split_tag(o) {
+                        (o, Some(v)) => format!("{n}=local:{v} or {o}"),
+                        (o, None) => format!("{n}={o}"),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
             );
         }
         s

@@ -119,6 +119,7 @@ match UpgradeId.from(command_text) {         // Option(UpgradeId)
 - **Value types:** an enum's values are `DfString` or `DfNum` constants, and they must all differ.
 - **`id.value()`** gives the value as a `DfString` or `DfNum`. `==` compares two enum values.
 - **`T.from(value)`** checks raw text, from a command or an old save, against the options. A saved value whose option was removed matches nothing, so migrate it through `from`.
+- **Tag options:** the std uses `DfString` enums for DiamondFire tags chosen per call, such as `df.BossBarColor`: `p.boss_bar("Oxygen", o, max, 1, .Blue)`. A runtime value works too. The compiler copies it into a local variable that drives the tag, and DiamondFire falls back to the tag's default when the text names no option. In `@dfir`, write such a tag as `tags("Bar Color" = color, ..default)`.
 
 ### Data tables
 

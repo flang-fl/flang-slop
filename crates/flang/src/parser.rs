@@ -764,8 +764,16 @@ impl Parser {
                     } else {
                         let (name, span) = self.string_lit()?;
                         self.expect(Tok::Eq, "`=`")?;
-                        let (option, end) = self.string_lit()?;
-                        tags.push((name, option, span.to(end)));
+                        // A literal option, or any expression naming one.
+                        let value = if matches!(self.peek(), Some(Tok::Str(_))) {
+                            let (option, end) = self.string_lit()?;
+                            (TagValue::Option(option), end)
+                        } else {
+                            let e = self.expr()?;
+                            let end = e.span;
+                            (TagValue::Expr(e), end)
+                        };
+                        tags.push((name, value.0, span.to(value.1)));
                     }
                     if !self.eat(&Tok::Comma) {
                         break;

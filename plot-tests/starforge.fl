@@ -343,7 +343,7 @@ fn forge_loop(p: df.Player) {
             }
         }
         let bar: DfStyled = if white_hot[p] > 0 { "<#ffffff><b>WHITE-HOT</b> x5" } else { "<gold>Heat <white>x{1 + df.floor(heat[p] * 2) / 100}" };
-        p.boss_bar(bar, if white_hot[p] > 0 { white_hot[p] } else { heat[p] }, 100, 1);
+        p.boss_bar(bar, if white_hot[p] > 0 { white_hot[p] } else { heat[p] }, 100, 1, .Red);
         p.action_bar("<gold>{fmt(sparks[p])} <yellow>sparks");
         df.wait(5);
     }

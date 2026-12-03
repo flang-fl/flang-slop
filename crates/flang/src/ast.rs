@@ -202,8 +202,16 @@ pub struct DfirExpr {
     pub target: Option<String>,
     pub negated: bool,
     pub args: Vec<Expr>,
-    pub tags: Vec<(String, String, Span)>,
+    pub tags: Vec<(String, TagValue, Span)>,
     pub default_tags: bool,
+}
+
+/// A `@dfir` tag's value: a fixed option, or an expression whose value
+/// (known at compile time, or DiamondFire text at runtime) names the option.
+#[derive(Clone, Debug)]
+pub enum TagValue {
+    Option(String),
+    Expr(Expr),
 }
 
 #[derive(Clone, Debug)]

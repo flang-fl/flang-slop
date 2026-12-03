@@ -858,6 +858,20 @@ fn stored_bools() {
 }
 
 #[test]
+fn tags_from_values() {
+    let t = text(&ok("comp Pick = df.PerPlayer(df.BossBarColor) { name = \"bar\", saved = true };
+        fn h(e: df.events.Jump) {
+            let p = e.player();
+            p.boss_bar(\"a\", 1, 10, 1, .Green);
+            p.boss_bar(\"b\", 1, 10, 2, Pick.get(p));
+        }"));
+    assert!(t.contains("[Bar Color=Green]"), "{t}");
+    // A runtime color drives the tag through a variable, purple otherwise.
+    assert!(t.contains("set_var \"=\" (local:~tag.Bar Color, saved:%var(~1)/bar)"), "{t}");
+    assert!(t.contains("[Bar Color=local:~tag.Bar Color or Purple]"), "{t}");
+}
+
+#[test]
 fn bucket_variables() {
     let lines = ok("comp Profile = struct { created: bool, max_oxygen: DfNum };
         comp ActiveSlot = df.PerPlayer(DfNum) { name = \"active_slot\", saved = true };
