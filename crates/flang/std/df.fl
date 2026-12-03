@@ -390,7 +390,6 @@ inline fn clamp(x: DfNum, low: DfNum, high: DfNum) -> DfNum { @dfir set_var "Cla
 inline fn pow(x: DfNum, exponent: DfNum) -> DfNum { @dfir set_var "Exponent" args(@out(DfNum), x, exponent) }
 // Logarithm of `x` in `base`; 0 when undefined (x <= 0).
 inline fn log(x: DfNum, base: DfNum) -> DfNum { @dfir set_var "Logarithm" args(@out(DfNum), x, base) }
-// The `index`-th root of `x` (2 for the square root).
 // The exponent of `x` in scientific notation: the largest whole `e` with
 // 10^e <= x, for x > 0. `log` alone is not enough: DF truncates the double
 // result to 3 decimals, so `log(1000, 10)` is 2.999 (self-test, 2026-12-02).
@@ -400,6 +399,7 @@ fn log10_floor(x: DfNum) -> DfNum {
     if pow(10, e) > x { e -= 1; }
     e
 }
+// The `index`-th root of `x` (2 for the square root).
 inline fn root(x: DfNum, index: DfNum) -> DfNum { @dfir set_var "Root" args(@out(DfNum), x, index) }
 inline fn floor(x: DfNum) -> DfNum { @dfir set_var "RoundNumber" args(@out(DfNum), x) tags("Round Mode" = "Floor") }
 inline fn ceil(x: DfNum) -> DfNum { @dfir set_var "RoundNumber" args(@out(DfNum), x) tags("Round Mode" = "Ceiling") }
