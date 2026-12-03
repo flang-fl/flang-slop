@@ -14,9 +14,11 @@ Glyphs live in the font `custom:emoji`, so ordinary text is unchanged. Use them 
 
 | Text | Shows |
 |------|-------|
-| `<font:custom:emoji>🌊</font>` | 🌊 mirrored left to right |
+| `<font:custom:emoji><!shadow>🌊</font>` | 🌊 mirrored left to right |
 
 The mirrored wave is Minecraft's own 🌊 glyph flipped: the 8×8 bitmap from `textures/font/nonlatin_european.png` (Minecraft 26.3), which the default font draws in place of Unifont's.
+
+A text shadow always falls down and to the right, which looks wrong under a mirrored glyph. So the glyph carries its own shadow, down and to the left, in a grey that the text color tints to a quarter of itself, as Minecraft's shadow is. Turn the real shadow off with `<!shadow>`, or both show.
 
 ## Sending it
 
