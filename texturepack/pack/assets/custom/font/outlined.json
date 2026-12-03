@@ -1,0 +1,13 @@
+{
+    "providers": [
+        {
+            "type": "bitmap",
+            "file": "custom:font/wave_outlined.png",
+            "height": 10,
+            "ascent": 8,
+            "chars": [
+                "🌊"
+            ]
+        }
+    ]
+}

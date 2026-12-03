@@ -12,15 +12,19 @@ https://raw.githubusercontent.com/flang-fl/flang-slop/<commit>/texturepack/textu
 
 ## Glyphs
 
-Glyphs live in the font `custom:emoji`, so ordinary text is unchanged. Use them through MiniMessage's font tag:
+Glyphs live in their own fonts (`custom:...`), so ordinary text is unchanged. Use them through MiniMessage's font tag:
 
 | Text | Shows |
 |------|-------|
 | `<font:custom:emoji>🌊</font>` | 🌊 mirrored left to right |
+| `<font:custom:outlined><!shadow>🌊</font>` | 🌊 with a black outline |
+| `<font:custom:outlined_mirrored><!shadow>🌊</font>` | 🌊 mirrored, with a black outline |
 
 The mirrored wave is Minecraft's own 🌊 glyph flipped: the 8×8 bitmap from `textures/font/nonlatin_european.png` (Minecraft 26.3), which the default font draws in place of Unifont's.
 
 A text shadow always falls down and to the right, so under a mirrored glyph it looks off. Show the wave and its mirror without shadows: `<!shadow>🌊</!shadow> ... <font:custom:emoji><!shadow>🌊</font>`.
+
+The outlined glyphs carry a one-pixel black outline, drawn in place of a shadow; use them with `<!shadow>`. The text color tints only the wave: black stays black.
 
 ## Sending it
 
