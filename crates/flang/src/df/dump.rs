@@ -168,6 +168,11 @@ impl Dump {
         self.raw["versions"][item].as_u64().unwrap_or(0)
     }
 
+    /// `id` without namespace, as in `dust`.
+    pub fn particle_exists(&self, id: &str) -> bool {
+        self.raw["particles"].as_array().is_some_and(|p| p.iter().any(|p| p["particleId"] == id))
+    }
+
     pub fn sound_exists(&self, id: &str) -> bool {
         let path = id.strip_prefix("minecraft:").unwrap_or(id);
         self.raw["sounds"].as_array().is_some_and(|s| s.iter().any(|s| s["soundId"] == path))

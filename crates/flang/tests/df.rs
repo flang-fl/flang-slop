@@ -872,6 +872,70 @@ fn tags_from_values() {
 }
 
 #[test]
+fn game_modes() {
+    let t = text(&ok("fn h(e: df.events.Jump) {
+            let p = e.player();
+            p.set_survival();
+            p.set_adventure();
+            p.set_creative();
+            p.set_spectator();
+        }"));
+    for mode in ["SurvivalMode", "AdventureMode", "CreativeMode", "SpectatorMode"] {
+        assert!(t.contains(&format!("player_action \"{mode}\"")), "{t}");
+    }
+}
+
+#[test]
+fn particles_with_field_defaults() {
+    let lines = ok("comp particles = df.particles;
+        comp BLOOD = particles.dust(\"#FF0000\") { amount = 20, spread_h = 1, spread_v = 2 };
+        comp SPARK = particles.flame() { motion_variation = 50 };
+        comp CRUMBS = particles.block(\"minecraft:oak_log\") {};
+        fn h(e: df.events.Jump) {
+            let p = e.player();
+            BLOOD.show(p, p.location());
+            SPARK.show_all(p.location());
+            CRUMBS.show(p, p.location());
+        }");
+    let t = text(&lines);
+    assert!(t.contains("player_action \"Particle\""), "{t}");
+    let json = serde_json::to_string(&lines.iter().map(flang::df::ir::line_json).collect::<Vec<_>>()).unwrap();
+    for needle in [
+        r#""particle":"minecraft:dust""#,
+        r#""cluster":{"amount":20,"horizontal":1.0,"vertical":2.0}"#,
+        r#""rgb":16711680"#,
+        r#""size":1"#,
+        r#""motionVariation":50"#,
+        r#""x":1.0"#,
+        r#""material":"OAK_LOG""#,
+    ] {
+        assert!(json.contains(needle), "missing {needle} in {json}");
+    }
+}
+
+#[test]
+fn particle_errors() {
+    fails("comp B = df.particles.dust(\"red\") {};
+        fn h(e: df.events.Jump) { B.show_all(e.player().location()); }", "is not a color");
+    fails("comp B = df.particles.flame() { color = \"#FF0000\" };
+        fn h(e: df.events.Jump) { B.show_all(e.player().location()); }", "has no field `color`");
+    fails("comp B = df.particles.flame() { amount = 0 };
+        fn h(e: df.events.Jump) { B.show_all(e.player().location()); }", "from 1 to 1000");
+}
+
+#[test]
+fn struct_field_defaults() {
+    let t = text(&ok("comp Opts = struct { a: DfNum = 3, b: DfNum };
+        fn h(e: df.events.Jump) {
+            let o = Opts { b = 4 };
+            df.debug(\"{o.a} {o.b}\");
+        }"));
+    assert!(t.contains('3') && t.contains('4'), "{t}");
+    fails("comp Opts = struct { a: DfNum = 3, b: DfNum };
+        fn h(e: df.events.Jump) { let o = Opts { a = 1 }; }", "missing field(s) b");
+}
+
+#[test]
 fn web_requests_and_text_helpers() {
     let t = text(&ok("fn h(e: df.events.PlotStartup) {
             let r = df.web_get(\"https://example.com/latest.json\");

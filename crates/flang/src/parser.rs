@@ -691,6 +691,7 @@ impl Parser {
     fn struct_body(&mut self, start: Span) -> DResult<StructDecl> {
         self.expect(Tok::LBrace, "`{`")?;
         let mut fields = Vec::new();
+        let mut defaults = Vec::new();
         let mut decls = Vec::new();
         let mut impls = Vec::new();
         while !self.is(&Tok::RBrace) {
@@ -706,12 +707,13 @@ impl Parser {
             self.expect(Tok::Colon, "`:` and a field type")?;
             let ty = self.expr()?;
             fields.push((name, ty));
+            defaults.push(if self.eat(&Tok::Eq) { Some(self.expr()?) } else { None });
             if !self.eat(&Tok::Comma) && !self.is(&Tok::RBrace) {
                 return Err(Diag::error(self.span(), "expected `,` after struct field"));
             }
         }
         self.expect(Tok::RBrace, "`}`")?;
-        Ok(StructDecl { fields, decls, impls, span: start.to(self.prev_span()) })
+        Ok(StructDecl { fields, defaults, decls, impls, span: start.to(self.prev_span()) })
     }
 
     fn pattern(&mut self) -> DResult<Pattern> {

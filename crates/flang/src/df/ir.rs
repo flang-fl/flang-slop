@@ -72,6 +72,9 @@ pub enum Item {
     Loc { x: f64, y: f64, z: f64, pitch: f64, yaw: f64 },
     Vec { x: f64, y: f64, z: f64 },
     Snd { id: String, pitch: f64, vol: f64 },
+    /// A particle effect: its id without namespace, the cluster, and its
+    /// data fields in DiamondFire's JSON names.
+    Part { id: String, amount: i64, horizontal: f64, vertical: f64, data: Vec<(String, Json)> },
     Item(String),
     Var { name: String, scope: Scope },
     GVal { name: String, target: String },
@@ -101,6 +104,15 @@ impl Item {
                 "snd",
                 json!({ "sound": id, "pitch": pitch, "vol": vol, "mappingVersion": d.version("sound_mapping") }),
             ),
+            Item::Part { id, amount, horizontal, vertical, data } => (
+                "part",
+                json!({
+                    "particle": format!("minecraft:{id}"),
+                    "mappingVersion": d.version("particle_mapping"),
+                    "cluster": { "amount": amount, "horizontal": horizontal, "vertical": vertical },
+                    "data": data.iter().cloned().collect::<serde_json::Map<String, Json>>(),
+                }),
+            ),
             Item::Item(snbt) => ("item", json!({ "item": snbt })),
             Item::Var { name, scope: Scope::Bucket } => {
                 let (name, key, namespace) = split_bucket_name(name);
@@ -128,6 +140,10 @@ impl Item {
             Item::Loc { x, y, z, pitch, yaw } => format!("loc({x}, {y}, {z}, {pitch}, {yaw})"),
             Item::Vec { x, y, z } => format!("vec({x}, {y}, {z})"),
             Item::Snd { id, pitch, vol } => format!("sound({id}, {pitch}, {vol})"),
+            Item::Part { id, amount, horizontal, vertical, data } => {
+                let fields: Vec<String> = data.iter().map(|(k, v)| format!(", {k}={v}")).collect();
+                format!("particle({id}, {amount}, {horizontal}/{vertical}{})", fields.concat())
+            }
             Item::Item(snbt) => format!("item({snbt})"),
             Item::Var { name, scope } => match scope {
                 Scope::Line => format!("${name}"),

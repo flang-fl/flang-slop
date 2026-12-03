@@ -189,6 +189,11 @@ comp Player = struct {
         @dfir player_action "MovementAttribute" args(value) tags("Attribute" = "Water movement efficiency", "Value Type" = "Direct");
         reset_selection();
     }
+    // Game modes.
+    inline fn set_survival(self: Player) { self.select(); @dfir player_action "SurvivalMode"; reset_selection(); }
+    inline fn set_adventure(self: Player) { self.select(); @dfir player_action "AdventureMode"; reset_selection(); }
+    inline fn set_creative(self: Player) { self.select(); @dfir player_action "CreativeMode"; reset_selection(); }
+    inline fn set_spectator(self: Player) { self.select(); @dfir player_action "SpectatorMode"; reset_selection(); }
     // Shows or updates boss bar `slot` (1-9) as `current / max`. The color
     // may be a runtime value (purple if it names no color).
     inline fn boss_bar(self: Player, title: DfStyled, current: DfNum, max: DfNum, slot: DfNum, color: BossBarColor) {

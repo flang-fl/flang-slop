@@ -116,6 +116,7 @@
 - The DiamondFire standard library keeps the names nearly every program uses flat in `df` (players, numbers, big numbers, lists, storage handles) and puts large specialised families in sub-files reached through their namespace, such as `df.events` and `df.entities`; programs alias them as needed (`comp ev = df.events;`). [Question 106, answer C](106_DiamondFire_std_sub_files.md)
 - DiamondFire bucket variables are reached through typed handles: a struct type is a bucket's contents, one bucket variable per field, read and changed in place by key (`df.BucketStore(T)`). A per-player handle builds the bucket key from the player and an optional per-player slot (`"<uuid>-<slot>"`), so game code writes `prof[p].field` as with per-player saved values. Loading reports success or the DiamondFire failure cause. [Question 107, answer C](107_DiamondFire_bucket_variables.md)
 - On DiamondFire, a runtime value of an `enum T` whose `T` has a DiamondFire representation (such as `DfString` or `DfNum`) stores the option's associated value rather than a positional identifier, so reordering options never changes stored data; such an enum's associated values must be distinct. `T.from(value)` returns an optional enum value for a raw value. This qualifies Questions 045 and 046 for DiamondFire. [Question 108, answer A with qualification](108_DiamondFire_enum_runtime_representation.md)
+- A struct field may declare a default, `field: T = value`; the value is known at compile time and is used when a struct literal leaves the field out. Fields without a default remain required. [Question 109, answer A with qualification](109_Struct_field_defaults.md)
 
 ## Question index
 
@@ -226,5 +227,6 @@
 - [106: How is the DiamondFire standard library split into sub-files?](106_DiamondFire_std_sub_files.md)
 - [107: How does the DiamondFire standard library use bucket variables?](107_DiamondFire_bucket_variables.md)
 - [108: What does a runtime enum value store on DiamondFire?](108_DiamondFire_enum_runtime_representation.md)
+- [109: Can a struct field declare a default value?](109_Struct_field_defaults.md)
 
 Decisions made in the question files will be reflected here as the language takes shape.

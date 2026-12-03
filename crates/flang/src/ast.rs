@@ -90,6 +90,9 @@ pub struct FnDecl {
 #[derive(Debug)]
 pub struct StructDecl {
     pub fields: Vec<(Ident, Expr)>,
+    /// `field: T = value`: the value used when a literal leaves the field out
+    /// (Question 109). Parallel to `fields`.
+    pub defaults: Vec<Option<Expr>>,
     pub decls: Vec<Item>,
     pub impls: Vec<Rc<ImplDecl>>,
     pub span: Span,

@@ -27,6 +27,7 @@ pub enum Ty {
     DfLocation,
     DfVector,
     DfSound,
+    DfParticle,
     DfItem,
     /// Index into `Compiler::lists` (element type).
     DfList(u32),
@@ -55,6 +56,7 @@ impl Ty {
             Ty::DfLocation => "loc",
             Ty::DfVector => "vec",
             Ty::DfSound => "snd",
+            Ty::DfParticle => "part",
             Ty::DfItem => "item",
             Ty::DfList(_) => "list",
             Ty::DfDict(_) => "dict",
@@ -70,6 +72,9 @@ pub struct StructInfo {
     pub named: bool,
     pub fields: Vec<(String, Ty)>,
     pub field_spans: Vec<Span>,
+    /// Each field's default value (Question 109), evaluated in `env` when a
+    /// literal leaves the field out.
+    pub field_defaults: Vec<Option<crate::ast::Expr>>,
     pub decls: IndexMap<String, Item>,
     pub cache: HashMap<String, Val>,
     /// Scope that declarations are evaluated in (contains `Self`).
@@ -237,5 +242,14 @@ impl Val {
     /// Compile-time-known, including constant DF items.
     pub fn is_constant_item(&self) -> bool {
         matches!(self, Val::Rt(_, Opd::Item { item, .. }) if !matches!(item, DfItem::Var { .. } | DfItem::GVal { .. }))
+    }
+    /// Known at compile time: no runtime part, or only constant DF items,
+    /// in a struct's fields too (a particle effect's settings).
+    pub fn is_comp_known(&self) -> bool {
+        match self {
+            Val::Struct(_, fields) => fields.iter().all(Val::is_comp_known),
+            Val::Union(_, _, Some(p)) => p.is_comp_known(),
+            v => !v.is_runtime() || v.is_constant_item(),
+        }
     }
 }

@@ -323,6 +323,7 @@ impl Compiler {
             ("DfLocation", Ty::DfLocation),
             ("DfVector", Ty::DfVector),
             ("DfSound", Ty::DfSound),
+            ("DfParticle", Ty::DfParticle),
             ("DfItem", Ty::DfItem),
             ("BuildContext", Ty::Union(0)),
             ("DfTarget", Ty::DfTarget),
@@ -378,6 +379,7 @@ impl Compiler {
             named: true,
             fields: Vec::new(),
             field_spans: Vec::new(),
+            field_defaults: Vec::new(),
             decls,
             cache: HashMap::new(),
             env: Some(file_env),
@@ -424,6 +426,7 @@ impl Compiler {
             Ty::DfLocation => "DfLocation".into(),
             Ty::DfVector => "DfVector".into(),
             Ty::DfSound => "DfSound".into(),
+            Ty::DfParticle => "DfParticle".into(),
             Ty::DfItem => "DfItem".into(),
             Ty::DfList(i) => format!("DfList({})", self.ty_name(self.lists[i as usize])),
             Ty::DfDict(i) => {
@@ -1559,6 +1562,16 @@ impl Compiler {
             let v = if cx.comp { v } else { self.stabilize(v, cx) };
             values[i] = Some(v);
         }
+        // Fields left out take their declared defaults (Question 109), which
+        // are compile-time values evaluated in the struct's own scope.
+        let defaults = self.structs[sid as usize].field_defaults.clone();
+        let senv = self.structs[sid as usize].env.clone();
+        for (i, slot) in values.iter_mut().enumerate() {
+            if let (None, Some(Some(d)), Some(senv)) = (&slot, defaults.get(i), &senv) {
+                let v = self.expr(d, senv, &mut Cx::comp(), Some(decl_fields[i].1))?;
+                *slot = Some(self.coerce(v, decl_fields[i].1, d.span)?);
+            }
+        }
         let missing: Vec<_> = decl_fields.iter().zip(&values).filter(|(_, v)| v.is_none()).map(|(f, _)| f.0.clone()).collect();
         if !missing.is_empty() {
             return err(span, format!("missing field(s) {} in `{}`", missing.join(", "), self.ty_name(ty)));
@@ -1607,6 +1620,7 @@ impl Compiler {
             named: false,
             fields: Vec::new(),
             field_spans: decl.fields.iter().map(|f| f.0.span).collect(),
+            field_defaults: decl.defaults.clone(),
             decls,
             cache: HashMap::new(),
             env: Some(senv.clone()),
@@ -1627,7 +1641,17 @@ impl Compiler {
             }
             fields.push((name.name.clone(), ty));
         }
-        self.structs[sid as usize].fields = fields;
+        self.structs[sid as usize].fields = fields.clone();
+        // A default must be a compile-time value of the field's type.
+        for (i, d) in decl.defaults.iter().enumerate() {
+            if let Some(d) = d {
+                let v = self.expr(d, &senv, &mut Cx::comp(), Some(fields[i].1))?;
+                let v = self.coerce(v, fields[i].1, d.span)?;
+                if v.is_runtime() && !v.is_constant_item() {
+                    return err(d.span, "a field's default must be known at compile time");
+                }
+            }
+        }
         Ok(Val::Type(Ty::Struct(sid)))
     }
 
@@ -2689,7 +2713,7 @@ impl Compiler {
             }
             read.push((v.clone(), vspan));
             let v = self.coerce(v, pty, vspan)?;
-            if (p.comp || decl.comp_only) && v.is_runtime() && !v.is_constant_item() {
+            if (p.comp || decl.comp_only) && !v.is_comp_known() {
                 return err(vspan, format!("parameter `{}` of `{}` needs a value known at compile time", p.name.name, f.name()));
             }
             let v = if inline { self.stabilize(v, cx) } else { v };
@@ -3163,6 +3187,73 @@ impl Compiler {
                     DfItem::Snd { id, pitch: extra.first().copied().unwrap_or(1.0), vol: extra.get(1).copied().unwrap_or(1.0) },
                     false,
                 ))
+            }
+            // `@particle(id, amount, horizontal, vertical, key, value, ...)`:
+            // a particle effect from compile-time values. The keys are
+            // DiamondFire's particle data fields; `rgb` and `rgb_fade` take
+            // "#RRGGBB", `material` an item id, `motion` a vector.
+            "particle" => {
+                if args.len() < 4 || args.len() % 2 != 0 {
+                    return err(span, "`@particle` takes an id, amount, spreads, then key-value pairs");
+                }
+                let id = self.comp_str(&args[0], env, "a particle id")?;
+                let id = id.strip_prefix("minecraft:").unwrap_or(&id).to_owned();
+                if !dump().particle_exists(&id) {
+                    return err(args[0].span, format!("unknown particle `{id}` (not in the bundled action dump)"));
+                }
+                let mut num = |s: &mut Self, a: &Expr, what: &str| -> R<f64> {
+                    let v = s.expr(a, env, cx, Some(Ty::DfNum))?;
+                    s.const_num(v).ok_or_else(|| Ctrl::Err(Diag::error(a.span, format!("{what} must be a number known at compile time"))))
+                };
+                let amount = num(self, &args[1], "the amount")?;
+                if amount.fract() != 0.0 || !(1.0..=1000.0).contains(&amount) {
+                    return err(args[1].span, "a particle amount must be a whole number from 1 to 1000");
+                }
+                let horizontal = num(self, &args[2], "the horizontal spread")?;
+                let vertical = num(self, &args[3], "the vertical spread")?;
+                let mut data = Vec::new();
+                for pair in args[4..].chunks(2) {
+                    let key = self.comp_str(&pair[0], env, "a particle field")?;
+                    let value = self.expr(&pair[1], env, cx, None)?;
+                    match key.as_str() {
+                        "rgb" | "rgb_fade" => {
+                            let text = match &value {
+                                Val::Str(s) => s.to_string(),
+                                _ => return err(pair[1].span, "a color must be a compile-time \"#RRGGBB\" string"),
+                            };
+                            let rgb = text
+                                .strip_prefix('#')
+                                .filter(|h| h.len() == 6)
+                                .and_then(|h| u32::from_str_radix(h, 16).ok())
+                                .ok_or_else(|| Ctrl::Err(Diag::error(pair[1].span, format!("`{text}` is not a color; write it as \"#RRGGBB\""))))?;
+                            data.push((key, serde_json::json!(rgb)));
+                        }
+                        "material" => {
+                            let text = match &value {
+                                Val::Str(s) => s.to_string(),
+                                _ => return err(pair[1].span, "a particle material must be a compile-time item id"),
+                            };
+                            let bare = text.strip_prefix("minecraft:").unwrap_or(&text).to_ascii_lowercase();
+                            data.push((key, serde_json::json!(bare.to_ascii_uppercase())));
+                        }
+                        "motion" => match value {
+                            Val::Rt(_, Opd::Item { item: DfItem::Vec { x, y, z }, .. }) => {
+                                data.push(("x".into(), serde_json::json!(x)));
+                                data.push(("y".into(), serde_json::json!(y)));
+                                data.push(("z".into(), serde_json::json!(z)));
+                            }
+                            _ => return err(pair[1].span, "a particle's motion must be a vector known at compile time (`df.vec(...)`)"),
+                        },
+                        _ => {
+                            let n = self.const_num(value).ok_or_else(|| {
+                                Ctrl::Err(Diag::error(pair[1].span, format!("particle field `{key}` must be a number known at compile time")))
+                            })?;
+                            let n = if n.fract() == 0.0 { serde_json::json!(n as i64) } else { serde_json::json!(n) };
+                            data.push((key, n));
+                        }
+                    }
+                }
+                Ok(Val::rt(Ty::DfParticle, DfItem::Part { id, amount: amount as i64, horizontal, vertical, data }, false))
             }
             "item" => {
                 if !(1..=2).contains(&args.len()) {
@@ -3958,8 +4049,8 @@ fn stray_diag(c: Ctrl, span: Span) -> Diag {
 
 /// Builtin type names. A declaration may not reuse one: inside its file or
 /// struct it would hide the type, so `x: f64` there would name the declaration.
-const BUILTIN_TYPE_NAMES: [&str; 14] = [
-    "i32", "f64", "bool", "str", "type", "DfNum", "DfString", "DfStyled", "DfLocation", "DfVector", "DfSound", "DfItem",
+const BUILTIN_TYPE_NAMES: [&str; 15] = [
+    "i32", "f64", "bool", "str", "type", "DfNum", "DfString", "DfStyled", "DfLocation", "DfVector", "DfSound", "DfParticle", "DfItem",
     "BuildContext", "DfTarget",
 ];
 
