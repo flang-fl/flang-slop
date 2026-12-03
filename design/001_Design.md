@@ -117,6 +117,8 @@
 - DiamondFire bucket variables are reached through typed handles: a struct type is a bucket's contents, one bucket variable per field, read and changed in place by key (`df.BucketStore(T)`). A per-player handle builds the bucket key from the player and an optional per-player slot (`"<uuid>-<slot>"`), so game code writes `prof[p].field` as with per-player saved values. Loading reports success or the DiamondFire failure cause. [Question 107, answer C](107_DiamondFire_bucket_variables.md)
 - On DiamondFire, a runtime value of an `enum T` whose `T` has a DiamondFire representation (such as `DfString` or `DfNum`) stores the option's associated value rather than a positional identifier, so reordering options never changes stored data; such an enum's associated values must be distinct. `T.from(value)` returns an optional enum value for a raw value. Such an `enum DfString` may key a `DfDict`, stored under its text. This qualifies Questions 045 and 046 for DiamondFire. [Question 108, answer A with qualification](108_DiamondFire_enum_runtime_representation.md)
 - A struct field may declare a default, `field: T = value`; the value is known at compile time and is used when a struct literal leaves the field out. Fields without a default remain required. [Question 109, answer A with qualification](109_Struct_field_defaults.md)
+- A compile-time enum table, `EnumTable(K, V)`, is written `[.A => a, .B => b]` and must give a value for every option of `K` exactly once, so a lookup never misses; runtime code may look it up with a runtime key (Questions 103, 111). For now `K` must be an `enum DfString`; there is no general compile-time map. [Question 110, answer B with qualification](110_Compile_time_maps.md)
+- A compile-time table looked up with a runtime key is stored once, at the start of Plot Startup and before the program's own startup code, in unsaved game variables, one per entry field (`~const/<table>/<key>.<field>`), which nothing else writes. Only such tables are stored. A compile-time list inside a stored value is a DiamondFire list of its elements, and reads at runtime as `DfList(T)`. Stored tables are not refreshed when code changes while the plot runs. [Question 111, answer A with qualification](111_Stored_compile_time_tables.md)
 
 ## Question index
 
@@ -228,5 +230,7 @@
 - [107: How does the DiamondFire standard library use bucket variables?](107_DiamondFire_bucket_variables.md)
 - [108: What does a runtime enum value store on DiamondFire?](108_DiamondFire_enum_runtime_representation.md)
 - [109: Can a struct field declare a default value?](109_Struct_field_defaults.md)
+- [110: Is there a compile-time map?](110_Compile_time_maps.md)
+- [111: Where does the runtime copy of a compile-time table live?](111_Stored_compile_time_tables.md)
 
 Decisions made in the question files will be reflected here as the language takes shape.

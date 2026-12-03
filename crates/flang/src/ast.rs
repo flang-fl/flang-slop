@@ -252,6 +252,8 @@ pub enum ExprKind {
     For { var: Ident, iter: ForIter, body: Block, comp: bool },
     /// `[a, b, c]`: a compile-time `List(T)` (Question 101).
     ListLit(Vec<Expr>),
+    /// `[.A => a, .B => b]`: a compile-time enum table (Question 110).
+    TableLit(Vec<(Expr, Expr)>),
     Match { scrutinee: Box<Expr>, arms: Vec<MatchArm> },
     Block(Block),
     Break(Option<Box<Expr>>),

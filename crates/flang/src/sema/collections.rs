@@ -179,6 +179,9 @@ impl Compiler {
     /// `xs[i]`, `d[k]` (Question 099): the collection's `index` method.
     pub(super) fn index_expr(&mut self, base: &Expr, index: &Expr, env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
         let recv = self.expr(base, env, cx, None)?;
+        if let Val::List(Ty::EnumTable(_), _) = recv {
+            return self.table_index(recv, base, index, env, cx, span);
+        }
         if let Val::List(..) = recv {
             return self.clist_index(recv, index, env, cx, span);
         }

@@ -965,6 +965,72 @@ fn enum_dictionary_keys() {
 }
 
 #[test]
+fn enum_tables() {
+    let t = text(&ok("comp UpgradeId = enum DfString { Oxygen = \"oxygen\"; Swim = \"swim\"; };
+        comp Upgrade = struct { name: DfStyled, max_level: DfNum };
+        comp UPGRADES: EnumTable(UpgradeId, Upgrade) = [
+            .Swim => Upgrade { name = \"<aqua>Swim\", max_level = 5 },
+            .Oxygen => Upgrade { name = \"<blue>Oxygen\", max_level = 3 },
+        ];
+        comp PLAIN = [UpgradeId.Oxygen => 1, .Swim => 2];
+        fn h(e: df.events.Chat) {
+            let p = e.player();
+            p.send(UPGRADES[.Swim].name);
+            match UpgradeId.from(e.message()) {
+                .Some(id) => { p.send(\"{UPGRADES[id].max_level} {PLAIN[.Swim]} {UPGRADES.len()}\"); }
+                .None => {}
+            }
+            @for u in UPGRADES.values() { p.send(u.name); }
+        }"));
+    for needle in [
+        "player_action \"SendMessage\" (styled\"<aqua>Swim\")",
+        "unsaved:~const/UPGRADES/%var(~4).max_level",
+        ") 2 2\")",
+        "game_event \"PlotStartup\"",
+        "set_var \"=\" (unsaved:~const/UPGRADES/oxygen.max_level, 3)",
+        "set_var \"=\" (unsaved:~const/UPGRADES/swim.name, styled\"<aqua>Swim\")",
+    ] {
+        assert!(t.contains(needle), "missing {needle:?} in:\n{t}");
+    }
+    let base = "comp E = enum DfString { A = \"a\"; B = \"b\"; };";
+    fails(&format!("{base} comp T: EnumTable(E, DfNum) = [.A => 1]; fn h(e: df.events.Join) {{ df.debug(\"{{T[.A]}}\"); }}"), "no value for .B");
+    fails(&format!("{base} comp T: EnumTable(E, DfNum) = [.A => 1, .B => 2, .A => 3]; fn h(e: df.events.Join) {{ df.debug(\"{{T[.A]}}\"); }}"), "`.A` is in this table twice");
+    fails("comp N = enum DfNum { A = 1; }; comp T: EnumTable(N, DfNum) = [.A => 1]; fn h(e: df.events.Join) { df.debug(\"{T[.A]}\"); }", "must be an `enum DfString`");
+    fails(&format!("{base} comp T = [.A => 1, .B => 2]; fn h(e: df.events.Join) {{ df.debug(\"{{T[.A]}}\"); }}"), "EnumTable(Key, Value)");
+}
+
+#[test]
+fn stored_tables_hold_nested_lists_and_run_before_startup_code() {
+    let src = "comp df = @import(\"df\");
+        comp Id = enum DfString { A = \"a\"; B = \"b\"; };
+        comp Effect = union { Extra: DfNum, Mult: DfNum };
+        comp Up = struct { effects: List(Effect) };
+        comp T: EnumTable(Id, Up) = [.A => Up { effects = [Effect.Extra(25), Effect.Mult(2)] }, .B => Up { effects = [] }];
+        fn h(e: df.events.Chat) {
+            match Id.from(e.message()) {
+                .Some(id) => {
+                    for effect in T[id].effects {
+                        match effect { .Extra(n) => { e.player().send(\"+{n}\"); } .Mult(m) => { e.player().send(\"x{m}\"); } }
+                    }
+                }
+                .None => {}
+            }
+        }
+        fn s(e: df.events.PlotStartup) { df.broadcast(\"mine\"); }
+        comp build = comp fn(ctx: BuildContext) {
+            match ctx { .DiamondFire(plot) => { plot.handle(h); plot.handle(s); }, _ => {} }
+        }";
+    let lines = compile_src(src).unwrap_or_else(|e| panic!("{e}"));
+    let t = text(&lines);
+    assert!(t.contains("repeat \"ForEach\" ($effect, unsaved:~const/T/%var(") && t.contains(").effects)"), "{t}");
+    let startup = t.split("game_event \"PlotStartup\"").nth(1).expect("startup line");
+    let stored = startup.find("unsaved:~const/T/b.effects").expect("b stored");
+    let mine = startup.find("\"mine\"").expect("user code");
+    assert!(stored < mine, "tables are stored before the handler runs:\n{startup}");
+    assert!(startup.contains("set_var \"CreateList\""), "{startup}");
+}
+
+#[test]
 fn web_requests_and_text_helpers() {
     let t = text(&ok("fn h(e: df.events.PlotStartup) {
             let r = df.web_get(\"https://example.com/latest.json\");

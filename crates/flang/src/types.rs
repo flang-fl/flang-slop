@@ -35,6 +35,10 @@ pub enum Ty {
     DfDict(u32),
     /// A compile-time list (Question 101): index into `Compiler::clists`.
     List(u32),
+    /// A compile-time enum table (Question 110): index into
+    /// `Compiler::tables` (key enum, value type). Its value is a `Val::List`
+    /// of the values in option order.
+    EnumTable(u32),
     /// Any DiamondFire value: the parts of a struct stored in a collection
     /// (Question 085). Not nameable in source.
     DfAny,

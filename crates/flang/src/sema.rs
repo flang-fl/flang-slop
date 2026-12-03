@@ -135,6 +135,16 @@ impl Cx {
     }
 }
 
+pub struct ConstTable {
+    /// `Compiler::key` of the table value, to find it again.
+    pub key: String,
+    pub name: String,
+    pub value_ty: Ty,
+    /// Each entry's key text and value.
+    pub entries: Vec<(String, Val)>,
+    pub span: Span,
+}
+
 pub struct Handler {
     pub block: String,
     pub event: String,
@@ -170,6 +180,11 @@ pub struct Compiler {
     pub lists: Vec<Ty>,
     pub dicts: Vec<(Ty, Ty)>,
     pub clists: Vec<Ty>,
+    /// Enum tables (Question 110): key enum and value type.
+    pub tables: Vec<(Ty, Ty)>,
+    /// Compile-time tables looked up with a runtime key, stored once at Plot
+    /// Startup in `~const/<table>/<key>` game variables (Question 111).
+    pub const_tables: Vec<ConstTable>,
     files: HashMap<PathBuf, Ty>,
     prelude: Env,
     type_memo: HashMap<String, Val>,
@@ -280,6 +295,8 @@ impl Compiler {
             lists: Vec::new(),
             dicts: Vec::new(),
             clists: Vec::new(),
+            tables: Vec::new(),
+            const_tables: Vec::new(),
             files: HashMap::new(),
             prelude: prelude.clone(),
             type_memo: HashMap::new(),
@@ -334,6 +351,7 @@ impl Compiler {
         prelude.define("DfList", Binding::Val(Val::Builtin("DfList", Box::new(Val::Unit))));
         prelude.define("DfDict", Binding::Val(Val::Builtin("DfDict", Box::new(Val::Unit))));
         prelude.define("List", Binding::Val(Val::Builtin("List", Box::new(Val::Unit))));
+        prelude.define("EnumTable", Binding::Val(Val::Builtin("EnumTable", Box::new(Val::Unit))));
         c
     }
 
@@ -435,6 +453,10 @@ impl Compiler {
             }
             Ty::DfAny => "DfAny".into(),
             Ty::List(i) => format!("List({})", self.ty_name(self.clists[i as usize])),
+            Ty::EnumTable(i) => {
+                let (k, v) = self.tables[i as usize];
+                format!("EnumTable({}, {})", self.ty_name(k), self.ty_name(v))
+            }
             Ty::Struct(i) => self.structs[i as usize].name.clone(),
             Ty::Union(i) => self.unions[i as usize].name.clone(),
             Ty::DfTarget => "DfTarget".into(),
@@ -740,6 +762,14 @@ impl Compiler {
                 out.push(t);
                 Ok(())
             }
+            // A compile-time list stored at runtime is a DiamondFire list of
+            // its elements (Question 111).
+            Ty::List(i) => {
+                let elem = self.clists[i as usize];
+                let pos = self.lists.iter().position(|t| *t == elem).expect("registered by clist_ty");
+                out.push(Ty::DfList(pos as u32));
+                Ok(())
+            }
             t => Err(self.ty_name(t)),
         }
     }
@@ -893,6 +923,25 @@ impl Compiler {
                 Ok(())
             }
             (Val::Unit, _) | (Val::Never, _) => Ok(()),
+            (Val::List(_, items), Ty::List(i)) => {
+                let elem = self.clists[i as usize];
+                let mut stored = Vec::new();
+                for v in items.iter() {
+                    let e = self.elem_encode(v.clone(), elem, cx, span)?;
+                    stored.push(self.item_of(e, cx, span)?.0);
+                }
+                let list = DfItem::line(cx.temp());
+                if stored.is_empty() {
+                    cx.action(set_var("CreateList", vec![list.clone()]));
+                }
+                for (k, chunk) in stored.chunks(26).enumerate() {
+                    let mut args = vec![list.clone()];
+                    args.extend(chunk.iter().cloned());
+                    cx.action(set_var(if k == 0 { "CreateList" } else { "AppendValue" }, args));
+                }
+                out.push(list);
+                Ok(())
+            }
             (Val::RtUnion(_, leaves), Ty::Union(_)) => {
                 for l in leaves.iter() {
                     out.push(self.item_of(l.clone(), cx, span)?.0);
@@ -920,7 +969,7 @@ impl Compiler {
             }
             (v, t) => {
                 let (item, _, _) = self.item_of(v, cx, span)?;
-                if t.df_kind().is_none() {
+                if t.df_kind().is_none() && !matches!(t, Ty::List(_)) {
                     return err(span, format!("`{}` has no DiamondFire runtime representation", self.ty_name(t)));
                 }
                 out.push(item);
@@ -1206,6 +1255,7 @@ impl Compiler {
             ExprKind::For { var, iter, body, comp: true } => self.unrolled_for(var, iter, body, env, cx, span),
             ExprKind::For { var, iter, body, comp: false } => self.for_expr(var, iter, body, env, cx, span),
             ExprKind::ListLit(items) => self.list_lit(items, env, cx, want, span),
+            ExprKind::TableLit(pairs) => self.table_lit(pairs, env, cx, want, span),
             ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms, env, cx, want, span),
             ExprKind::Block(b) => self.block(b, env, cx, want),
             ExprKind::Break(value) => {
@@ -1862,7 +1912,7 @@ impl Compiler {
                     _ => err(span, format!("cannot apply `{}` to `str`", op.symbol())),
                 };
             }
-            (Val::List(t, a), Val::List(u, b)) if op == BinOp::Add && t == u => {
+            (Val::List(t @ Ty::List(_), a), Val::List(u, b)) if op == BinOp::Add && t == u => {
                 let mut items = (**a).clone();
                 items.extend(b.iter().cloned());
                 return Ok(Val::List(*t, Rc::new(items)));
@@ -2580,6 +2630,9 @@ impl Compiler {
                 Some(v) => (v, true),
                 None => (self.expr(base, env, cx, None)?, false),
             };
+            if let Val::List(Ty::EnumTable(_), _) = recv {
+                return self.table_method(recv, name, args, span);
+            }
             if let Val::List(..) = recv {
                 return self.clist_method(base, recv, name, args, env, span);
             }
@@ -3344,6 +3397,14 @@ impl Compiler {
                 let elem = self.eval_type(&args[0], env)?;
                 Ok(Val::Type(self.clist_ty(elem)))
             }
+            "EnumTable" => {
+                if args.len() != 2 {
+                    return err(span, "`EnumTable` takes a key enum and a value type");
+                }
+                let key = self.eval_type(&args[0], env)?;
+                let value = self.eval_type(&args[1], env)?;
+                Ok(Val::Type(self.table_ty(key, value, args[0].span)?))
+            }
             "DfDict" => {
                 if args.len() != 2 {
                     return err(span, "`DfDict` takes a key type and a value type");
@@ -3825,6 +3886,25 @@ impl Compiler {
             let spec = self.specs[&key].clone();
             self.lower_spec(spec)?;
         }
+        // Stored tables are filled before any other Plot Startup code (Question 111).
+        if !self.const_tables.is_empty() {
+            let init = self.const_table_init()?;
+            match self.lines.iter_mut().find(|l| l.kind == LineKind::Event && l.header.block == "game_event" && l.header.action.trim() == "PlotStartup") {
+                Some(line) => {
+                    let rest = std::mem::take(&mut line.ops);
+                    line.ops = init;
+                    line.ops.extend(rest);
+                }
+                None => self.lines.push(Line {
+                    name: "PlotStartup".to_owned(),
+                    kind: LineKind::Event,
+                    header: Action::new("game_event", "PlotStartup").default_tags(),
+                    ops: init,
+                    default_is_player: false,
+                    sources: Vec::new(),
+                }),
+            }
+        }
         Ok(())
     }
 
@@ -3947,6 +4027,7 @@ fn contains_return(b: &Block) -> bool {
             ExprKind::Try(x) | ExprKind::MutArg(x) => expr(x),
             ExprKind::Index(x, i) => expr(x) || expr(i),
             ExprKind::ListLit(items) => items.iter().any(expr),
+            ExprKind::TableLit(pairs) => pairs.iter().any(|(k, v)| expr(k) || expr(v)),
             ExprKind::Call(f, args) => expr(f) || args.iter().any(expr),
             ExprKind::StructLit(p, fields) => expr(p) || fields.iter().any(|(_, v)| expr(v)),
             ExprKind::Variant(_, p) => p.as_deref().is_some_and(expr),

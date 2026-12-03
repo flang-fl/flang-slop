@@ -513,14 +513,26 @@ impl Parser {
             Tok::LBracket => {
                 self.bump();
                 let mut items = Vec::new();
+                let mut pairs = Vec::new();
                 while !self.is(&Tok::RBracket) {
-                    items.push(self.expr()?);
+                    let item = self.expr()?;
+                    // `key => value` makes the literal an enum table (Question 110).
+                    if self.eat(&Tok::FatArrow) {
+                        if !items.is_empty() {
+                            return Err(Diag::error(item.span, "a list cannot mix values and `key => value` entries"));
+                        }
+                        pairs.push((item, self.expr()?));
+                    } else if !pairs.is_empty() {
+                        return Err(Diag::error(item.span, "expected `=>` and a value: every entry of a table is `key => value`"));
+                    } else {
+                        items.push(item);
+                    }
                     if !self.eat(&Tok::Comma) {
                         break;
                     }
                 }
                 self.expect(Tok::RBracket, "`]`")?;
-                ExprKind::ListLit(items)
+                if pairs.is_empty() { ExprKind::ListLit(items) } else { ExprKind::TableLit(pairs) }
             }
             Tok::Match => {
                 self.bump();
