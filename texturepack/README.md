@@ -1,12 +1,14 @@
 # Texture pack
 
-A resource pack for the game. `pack/` holds its files, and `texturepack.zip`, built from them by `build.py`, is what players download:
+A resource pack for the game. `pack/` holds its files, and `texturepack.zip`, built from them by `build.py`, is what players download.
+
+After changing anything in `pack/`, run `python3 texturepack/build.py`, commit the zip with it, and push. Then send players the zip at that commit:
 
 ```
-https://raw.githubusercontent.com/flang-fl/flang-slop/master/texturepack/texturepack.zip
+https://raw.githubusercontent.com/flang-fl/flang-slop/<commit>/texturepack/texturepack.zip
 ```
 
-After changing anything in `pack/`, run `python3 texturepack/build.py` and commit the zip with it.
+`<commit>` is the full hash from `git rev-parse HEAD`. Use a commit link, not `master`: DiamondFire downloads packs through its own proxy, which caches each URL. A link that stays the same keeps serving an old pack long after the file changes, and a new commit gives a new URL.
 
 ## Glyphs
 
@@ -14,11 +16,11 @@ Glyphs live in the font `custom:emoji`, so ordinary text is unchanged. Use them 
 
 | Text | Shows |
 |------|-------|
-| `<font:custom:emoji><!shadow>🌊</font>` | 🌊 mirrored left to right |
+| `<font:custom:emoji>🌊</font>` | 🌊 mirrored left to right |
 
 The mirrored wave is Minecraft's own 🌊 glyph flipped: the 8×8 bitmap from `textures/font/nonlatin_european.png` (Minecraft 26.3), which the default font draws in place of Unifont's.
 
-A text shadow always falls down and to the right, which looks wrong under a mirrored glyph. So the glyph carries its own shadow, down and to the left, in a grey that the text color tints to a quarter of itself, as Minecraft's shadow is. Turn the real shadow off with `<!shadow>`, or both show.
+A text shadow always falls down and to the right, so under a mirrored glyph it looks off. Show the wave and its mirror without shadows: `<!shadow>🌊</!shadow> ... <font:custom:emoji><!shadow>🌊</font>`.
 
 ## Sending it
 

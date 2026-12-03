@@ -3,7 +3,7 @@
         {
             "type": "bitmap",
             "file": "custom:font/wave_reversed.png",
-            "height": 9,
+            "height": 8,
             "ascent": 7,
             "chars": [
                 "🌊"
