@@ -400,7 +400,6 @@ inline fn floor(x: DfNum) -> DfNum { @dfir set_var "RoundNumber" args(@out(DfNum
 inline fn ceil(x: DfNum) -> DfNum { @dfir set_var "RoundNumber" args(@out(DfNum), x) tags("Round Mode" = "Ceiling") }
 inline fn round(x: DfNum) -> DfNum { @dfir set_var "RoundNumber" args(@out(DfNum), x) tags("Round Mode" = "Nearest") }
 
-// Print to the plot's debug log (Question 063's debug channel, provisionally).
 // Text tests (case-sensitive).
 inline fn starts_with(text: DfString, prefix: DfString) -> bool {
     @dfir if_var "StartsWith" args(text, prefix) tags(..default)
@@ -412,6 +411,50 @@ inline fn contains(text: DfString, part: DfString) -> bool {
     @dfir if_var "Contains" args(text, part) tags(..default)
 }
 
+// The number of characters in `text`.
+inline fn text_length(text: DfString) -> DfNum { @dfir set_var "StringLength" args(@out(DfNum), text) }
+// `text` repeated `times` times ("" for 0).
+inline fn repeat_text(text: DfString, times: DfNum) -> DfString { @dfir set_var "RepeatString" args(@out(DfString), text, times) }
+
+// ---- web requests ----
+//
+// Get Web Response needs the plot owner to have the Overlord rank, and
+// DiamondFire rate-limits requests per plot.
+
+// A web response. DiamondFire reports a request that failed as status 500
+// and a rate-limited one as 429. A body that parses as JSON is only
+// available through `json_text`; any other body through `body`.
+comp WebResponse = struct {
+    raw: DfDict(DfString, DfString),
+
+    // The HTTP status code.
+    inline fn status(self: WebResponse) -> DfNum {
+        @dfir set_var "GetDictValue" args(@out(DfNum), self.raw, "status")
+    }
+    // Whether the status is a success (200-299).
+    inline fn ok(self: WebResponse) -> bool {
+        let s = self.status();
+        s >= 200 && s < 300
+    }
+    // The body, when it isn't JSON.
+    inline fn body(self: WebResponse) -> Option(DfString) { self.raw.get("body") }
+    // A text field of a JSON object body: `{"url": "..."}` gives
+    // `json_text("url")`.
+    inline fn json_text(self: WebResponse, key: DfString) -> Option(DfString) {
+        let json: DfDict(DfString, DfString) = @dfir set_var "GetDictValue" args(@out(DfDict(DfString, DfString)), self.raw, "json");
+        json.get(key)
+    }
+};
+
+// Gets `url` and waits for the response.
+inline fn web_get(url: DfString) -> WebResponse {
+    WebResponse {
+        raw = @dfir set_var "WebResponse" args(@out(DfDict(DfString, DfString)), url)
+            tags("Request Method" = "Get", "Content Type" = "text/plain", "Code Flow" = "Synchronous"),
+    }
+}
+
+// Print to the plot's debug log (Question 063's debug channel, provisionally).
 inline fn debug(message: DfStyled) { @dfir control "PrintDebug" args(message) tags(..default); }
 
 // ---- operator traits (Questions 084, 088-097) ------------------------------

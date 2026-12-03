@@ -872,6 +872,28 @@ fn tags_from_values() {
 }
 
 #[test]
+fn web_requests_and_text_helpers() {
+    let t = text(&ok("fn h(e: df.events.PlotStartup) {
+            let r = df.web_get(\"https://example.com/latest.json\");
+            if r.ok() {
+                match r.json_text(\"url\") {
+                    .Some(u) => {
+                        let n = df.text_length(u);
+                        let rep = df.repeat_text(u, 3);
+                        df.debug(\"{rep} {n}\");
+                    }
+                    .None => {}
+                }
+            }
+        }"));
+    assert!(t.contains("set_var \"WebResponse\" ($~1, \"https://example.com/latest.json\") [Request Method=Get]"), "{t}");
+    assert!(t.contains("set_var \"GetDictValue\" ($~2, $~1, \"status\")"), "{t}");
+    assert!(t.contains("if_var \"DictHasKey\""), "{t}");
+    assert!(t.contains("set_var \"StringLength\""), "{t}");
+    assert!(t.contains("set_var \"RepeatString\""), "{t}");
+}
+
+#[test]
 fn bucket_variables() {
     let lines = ok("comp Profile = struct { created: bool, max_oxygen: DfNum };
         comp ActiveSlot = df.PerPlayer(DfNum) { name = \"active_slot\", saved = true };
