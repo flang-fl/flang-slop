@@ -16,7 +16,7 @@ Glyphs live in the font `custom:emoji`, so ordinary text is unchanged. Use them 
 |------|-------|
 | `<font:custom:emoji>🌊</font>` | 🌊 mirrored left to right |
 
-The mirrored wave is Minecraft's own 🌊 glyph (GNU Unifont 17.0.01, U+1F30A) flipped, drawn at the same size.
+The mirrored wave is Minecraft's own 🌊 glyph flipped: the 8×8 bitmap from `textures/font/nonlatin_european.png` (Minecraft 26.3), which the default font draws in place of Unifont's.
 
 ## Sending it
 
