@@ -199,11 +199,11 @@ fn opt_ord_text(o: df.Option(df.Ordering)) -> DfString {
 // Three-way comparisons: `compare` gives an optional Ordering (`.None` when
 // unordered), `total_compare` an Ordering (Questions 091, 092, 097).
 fn auto_compare() {
-    let nan = df.f64(rt(0)) / df.f64(rt(0));
+    let nan = df.f64_from(rt(0)) / df.f64_from(rt(0));
     check_text("big total_compare", ord_text(df.big(rt(2)).(df.TotalOrder).total_compare(df.big(rt(3)))), "Less");
     check_text("big compare", opt_ord_text(df.big(rt(3)).(df.Order(df.Big)).compare(df.big(rt(3)))), "Equal");
-    check_text("f64 compare with NaN is None", opt_ord_text(nan.compare(df.f64(rt(1)))), "None");
-    check_text("f64 compare", opt_ord_text(df.f64(rt(1)).compare(df.f64(rt(2)))), "Less");
+    check_text("f64 compare with NaN is None", opt_ord_text(nan.compare(df.f64_from(rt(1)))), "None");
+    check_text("f64 compare", opt_ord_text(df.f64_from(rt(1)).compare(df.f64_from(rt(2)))), "Less");
 }
 
 // Operators through std traits (Questions 084, 088, 090).
@@ -227,11 +227,11 @@ fn auto_big_ops() {
 // IEEE bit patterns are compared as raw DF values (expected values from
 // Python's IEEE doubles and floats).
 fn auto_float() {
-    check_num("f64 from 1", df.f64(rt(1)).bits, @df_raw(4607182418800017408));
-    check_num("f64 from 0.1", df.f64(rt(1) / 10).bits, @df_raw(4591870180066957722));
-    check_num("f64 0.1 + 0.2 is not 0.3", (df.f64(rt(1) / 10) + df.f64(rt(2) / 10)).bits, @df_raw(4599075939470750516));
-    check_num("f64 1 / 3", (df.f64(rt(1)) / df.f64(rt(3))).bits, @df_raw(4599676419421066581));
-    check_num("f64 negative product", (df.f64(rt(-5) / 2) * df.f64(rt(4))).bits, @df_raw(-4601552919265804288));
+    check_num("f64 from 1", df.f64_from(rt(1)).bits, @df_raw(4607182418800017408));
+    check_num("f64 from 0.1", df.f64_from(rt(1) / 10).bits, @df_raw(4591870180066957722));
+    check_num("f64 0.1 + 0.2 is not 0.3", (df.f64_from(rt(1) / 10) + df.f64_from(rt(2) / 10)).bits, @df_raw(4599075939470750516));
+    check_num("f64 1 / 3", (df.f64_from(rt(1)) / df.f64_from(rt(3))).bits, @df_raw(4599676419421066581));
+    check_num("f64 negative product", (df.f64_from(rt(-5) / 2) * df.f64_from(rt(4))).bits, @df_raw(-4601552919265804288));
     check_num("f64 overflow to infinity", (df.f64_bits(@df_raw(9094988921128908188)) * df.f64_bits(@df_raw(4756540486875873280))).bits, @df_raw(9218868437227405312));
     check_num("f32 from 0.1", df.f32(rt(1) / 10).bits, @df_raw(1036831949));
     check_num("f32 0.1 + 0.2 is 0.3", (df.f32(rt(1) / 10) + df.f32(rt(2) / 10)).bits, @df_raw(1050253722));
@@ -241,15 +241,15 @@ fn auto_float() {
 
 // IEEE comparisons through the std comparison traits (Question 088), and display.
 fn auto_float_cmp() {
-    check("f64 NaN is not equal to itself", df.f64(rt(0)) / df.f64(rt(0)) != df.f64(rt(0)) / df.f64(rt(0)));
-    check("f64 -0 equals +0", -df.f64(rt(0)) == df.f64(rt(0)));
-    check("f64 compare negatives", df.f64(rt(-5)) < df.f64(rt(-2)));
-    let nan = df.f64(rt(0)) / df.f64(rt(0));
-    check("f64 NaN is unordered: not <=, not >=", !(nan <= df.f64(rt(1))) && !(nan >= df.f64(rt(1))));
-    check("f64 <= on equal values", df.f64(rt(2)) <= df.f64(rt(2)));
-    check_num("f64 to_num", (df.f64(rt(3) / 2) * df.f64(rt(2))).to_num(), 3);
-    check_text("f64 display, small", (df.f64(rt(1)) / df.f64(rt(3))).display(), "0.333");
-    check_text("f64 display, large", df.f64(rt(2)).pow(rt(100)).display(), "1.267e30");
+    check("f64 NaN is not equal to itself", df.f64_from(rt(0)) / df.f64_from(rt(0)) != df.f64_from(rt(0)) / df.f64_from(rt(0)));
+    check("f64 -0 equals +0", -df.f64_from(rt(0)) == df.f64_from(rt(0)));
+    check("f64 compare negatives", df.f64_from(rt(-5)) < df.f64_from(rt(-2)));
+    let nan = df.f64_from(rt(0)) / df.f64_from(rt(0));
+    check("f64 NaN is unordered: not <=, not >=", !(nan <= df.f64_from(rt(1))) && !(nan >= df.f64_from(rt(1))));
+    check("f64 <= on equal values", df.f64_from(rt(2)) <= df.f64_from(rt(2)));
+    check_num("f64 to_num", (df.f64_from(rt(3) / 2) * df.f64_from(rt(2))).to_num(), 3);
+    check_text("f64 display, small", (df.f64_from(rt(1)) / df.f64_from(rt(3))).display(), "0.333");
+    check_text("f64 display, large", df.f64_from(rt(2)).pow(rt(100)).display(), "1.267e30");
 }
 
 fn auto_text() {

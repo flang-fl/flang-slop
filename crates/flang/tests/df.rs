@@ -413,8 +413,8 @@ fn raw_numbers_and_software_floats() {
         fn h(e: df.events.Join) {{
             let x = df.random(1, 2);
             let y = x + @df_raw(-1) + @df_raw(52);
-            let z = df.f64(y) * df.f64(x) + df.f64_bits(@df_raw(4607182418800017408));
-            if z < df.f64(x) {{ e.player().send(\"{{z.display()}} {{(df.f32(x) / df.f32(y)).to_num()}}\"); }}
+            let z = df.f64_from(y) * df.f64_from(x) + df.f64_bits(@df_raw(4607182418800017408));
+            if z < df.f64_from(x) {{ e.player().send(\"{{z.display()}} {{(df.f32(x) / df.f32(y)).to_num()}}\"); }}
         }}
         {BUILD}"
     ))

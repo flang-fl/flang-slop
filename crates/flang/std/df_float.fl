@@ -137,7 +137,7 @@ comp F64 = struct {
 };
 
 // The F64 nearest to a DfNum (exact for whole numbers below 2^53).
-inline fn f64(x: DfNum) -> F64 { F64 { bits = f64_from_num(x) } }
+inline fn f64_from(x: DfNum) -> F64 { F64 { bits = f64_from_num(x) } }
 // An F64 from its bit pattern, given as a raw value: `df.f64_bits(@df_raw(4607182418800017408))` is 1.0.
 inline fn f64_bits(bits: DfNum) -> F64 { F64 { bits = bits } }
 

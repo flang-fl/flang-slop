@@ -8,7 +8,7 @@ fn h64_lt(a: DfNum, b: DfNum) -> bool { df.f64_bits(a).lt(df.f64_bits(b)) }
 fn h64_le(a: DfNum, b: DfNum) -> bool { df.f64_bits(a).le(df.f64_bits(b)) }
 fn h64_eq(a: DfNum, b: DfNum) -> bool { df.f64_bits(a).eq(df.f64_bits(b)) }
 fn h64_ge(a: DfNum, b: DfNum) -> bool { df.f64_bits(a).ge(df.f64_bits(b)) }
-fn h64_from(x: DfNum) -> DfNum { df.f64(x).bits }
+fn h64_from(x: DfNum) -> DfNum { df.f64_from(x).bits }
 fn h64_to_num(a: DfNum) -> DfNum { df.f64_bits(a).to_num() }
 fn h64_display(a: DfNum) -> DfString { df.f64_bits(a).display() }
 fn h32_add(a: DfNum, b: DfNum) -> DfNum { df.f32_bits(a).add(df.f32_bits(b)).bits }

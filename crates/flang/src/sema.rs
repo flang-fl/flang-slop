@@ -368,6 +368,9 @@ impl Compiler {
             if decls.contains_key(&ident.name) {
                 return Err(Diag::error(ident.span, format!("`{}` is declared twice in this file", ident.name)));
             }
+            if let Some(d) = shadows_builtin_type(&ident) {
+                return Err(d);
+            }
             decls.insert(ident.name, item);
         }
         self.structs.push(StructInfo {
@@ -1591,6 +1594,9 @@ impl Compiler {
             let ident = item.name().clone();
             if decls.insert(ident.name.clone(), item.clone()).is_some() {
                 return err(ident.span, format!("`{}` is declared twice", ident.name));
+            }
+            if let Some(d) = shadows_builtin_type(&ident) {
+                return Err(d.into());
             }
         }
         for d in &decl.impls {
@@ -3948,4 +3954,18 @@ fn stray_diag(c: Ctrl, span: Span) -> Diag {
         Ctrl::Continue => Diag::error(span, "`continue` outside of a loop"),
         Ctrl::Return(_) => Diag::error(span, "`return` outside of a function"),
     }
+}
+
+/// Builtin type names. A declaration may not reuse one: inside its file or
+/// struct it would hide the type, so `x: f64` there would name the declaration.
+const BUILTIN_TYPE_NAMES: [&str; 14] = [
+    "i32", "f64", "bool", "str", "type", "DfNum", "DfString", "DfStyled", "DfLocation", "DfVector", "DfSound", "DfItem",
+    "BuildContext", "DfTarget",
+];
+
+fn shadows_builtin_type(ident: &Ident) -> Option<Diag> {
+    BUILTIN_TYPE_NAMES.contains(&ident.name.as_str()).then(|| {
+        Diag::error(ident.span, format!("`{}` is a builtin type; a declaration can't reuse its name", ident.name))
+            .note(format!("it would hide the type in this file or struct, so `x: {}` there would name this declaration instead", ident.name))
+    })
 }

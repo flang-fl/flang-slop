@@ -58,8 +58,8 @@ fn big_add(n: DfNum) -> DfNum {
     df.micros() - t0
 }
 fn f64_add(n: DfNum) -> DfNum {
-    let x = df.f64(rt(3));
-    let mut acc = df.f64(0);
+    let x = df.f64_from(rt(3));
+    let mut acc = df.f64_from(0);
     let t0 = df.micros();
     for i in 0..n { acc = acc + x; }
     df.micros() - t0
@@ -88,8 +88,8 @@ fn big_mul(n: DfNum) -> DfNum {
     df.micros() - t0
 }
 fn f64_mul(n: DfNum) -> DfNum {
-    let y = df.f64(growth());
-    let mut acc = df.f64(1);
+    let y = df.f64_from(growth());
+    let mut acc = df.f64_from(1);
     let t0 = df.micros();
     for i in 0..n { acc = acc * y; }
     df.micros() - t0
@@ -118,8 +118,8 @@ fn big_div(n: DfNum) -> DfNum {
     df.micros() - t0
 }
 fn f64_div(n: DfNum) -> DfNum {
-    let y = df.f64(growth());
-    let mut acc = df.f64(1000000);
+    let y = df.f64_from(growth());
+    let mut acc = df.f64_from(1000000);
     let t0 = df.micros();
     for i in 0..n { acc = acc / y; }
     df.micros() - t0
@@ -150,8 +150,8 @@ fn big_cmp(n: DfNum) -> DfNum {
     df.micros() - t0
 }
 fn f64_cmp(n: DfNum) -> DfNum {
-    let a = df.f64(rt(3));
-    let b = df.f64(rt(5));
+    let a = df.f64_from(rt(3));
+    let b = df.f64_from(rt(5));
     let mut hits: DfNum = 0;
     let t0 = df.micros();
     for i in 0..n { if a < b { hits += 1; } }
@@ -184,9 +184,9 @@ fn big_pow(n: DfNum) -> DfNum {
     df.micros() - t0
 }
 fn f64_pow(n: DfNum) -> DfNum {
-    let y = df.f64(growth());
+    let y = df.f64_from(growth());
     let k = rt(50);
-    let mut r = df.f64(0);
+    let mut r = df.f64_from(0);
     let t0 = df.micros();
     for i in 0..n { r = y.pow(k); }
     df.micros() - t0
