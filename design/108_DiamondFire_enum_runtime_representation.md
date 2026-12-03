@@ -69,3 +69,5 @@ Keep numeric identifiers (Question 045), but let an option pin its number (`Tank
 **A.** On DiamondFire, an enum whose value type has a runtime form (`DfString`, `DfNum`) stores its associated value: an `enum DfString` value is held as its string. Such an enum's values must be distinct. Chosen 2026-12-03.
 
 Qualification (from the user's note): no manual conversion is needed for saving. A stored enum variable holds the value itself, and reading it gives the enum back, so reordering options never changes saved data. `T.from(value) -> Option(T)` checks a raw value (text from a command, or an old save). A saved value whose option was later removed matches no option, so programs that remove options migrate old values through `from`.
+
+Follow-up, 2026-12-03: because an `enum DfString` value is its text, such an enum can key a dictionary, `DfDict(UpgradeId, DfNum)`. The entries are stored under the option's text (`"tank"`), and `keys()` gives back enum values.

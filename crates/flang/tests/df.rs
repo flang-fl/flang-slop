@@ -936,6 +936,35 @@ fn struct_field_defaults() {
 }
 
 #[test]
+fn split_text() {
+    let t = text(&ok("fn h(e: df.events.Jump) {
+            let parts = df.split(\"a,b,c\", \",\");
+            let trimmed = df.split_trimmed(\"a, b\", \",\");
+            df.debug(\"{parts[0]} {trimmed[1]}\");
+        }"));
+    assert!(t.contains("SplitString"), "{t}");
+    assert!(t.contains("[Strip Spaces=Disable]"), "{t}");
+}
+
+#[test]
+fn enum_dictionary_keys() {
+    let t = text(&ok("comp UpgradeId = enum DfString { Helmet = \"helmet\"; Tank = \"tank\"; };
+        comp Levels = df.PerPlayer(DfDict(UpgradeId, DfNum)) { name = \"levels\", saved = true };
+        fn h(e: df.events.Chat) {
+            let p = e.player();
+            Levels[p].set(.Tank, 3);
+            match UpgradeId.from(e.message()) { .Some(id) => { Levels[p][id] += 1; } .None => {} }
+            let first = Levels[p].keys()[0];
+            let price: DfNum = match first { .Helmet => 1, .Tank => 2 };
+            p.send(\"{price}\");
+        }"));
+    assert!(t.contains("\"SetDictValue\" (saved:%var(~1)/levels, \"tank\", 3)"), "{t}");
+    assert!(t.contains("GetDictKeys"), "{t}");
+    fails("comp E = enum DfNum { A = 1; };
+        fn h(e: df.events.Join) { let d = df.dict(E, DfNum); }", "dictionary keys must be `DfString` or an `enum DfString`");
+}
+
+#[test]
 fn web_requests_and_text_helpers() {
     let t = text(&ok("fn h(e: df.events.PlotStartup) {
             let r = df.web_get(\"https://example.com/latest.json\");

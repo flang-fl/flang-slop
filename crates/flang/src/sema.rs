@@ -3350,10 +3350,13 @@ impl Compiler {
                 }
                 let key = self.eval_type(&args[0], env)?;
                 let value = self.eval_type(&args[1], env)?;
-                if key != Ty::DfString {
-                    return err(args[0].span, format!("dictionary keys must be `DfString`, found `{}`", self.ty_name(key)))
+                // Keys are DiamondFire text: `DfString`, or an `enum DfString`,
+                // whose runtime value is its option's text (Question 108).
+                let text_enum = matches!(key, Ty::Union(uid) if matches!(&self.unions[uid as usize].codes, Some((Ty::DfString, _))));
+                if key != Ty::DfString && !text_enum {
+                    return err(args[0].span, format!("dictionary keys must be `DfString` or an `enum DfString`, found `{}`", self.ty_name(key)))
                         .map_err(|c| match c {
-                            Ctrl::Err(d) => Ctrl::Err(d.note("DiamondFire dictionaries are keyed by text (Question 085)")),
+                            Ctrl::Err(d) => Ctrl::Err(d.note("DiamondFire dictionaries are keyed by text (Questions 085, 108)")),
                             c => c,
                         });
                 }

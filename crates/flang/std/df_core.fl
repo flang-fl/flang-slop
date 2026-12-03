@@ -420,6 +420,15 @@ inline fn contains(text: DfString, part: DfString) -> bool {
 inline fn text_length(text: DfString) -> DfNum { @dfir set_var "StringLength" args(@out(DfNum), text) }
 // `text` repeated `times` times ("" for 0).
 inline fn repeat_text(text: DfString, times: DfNum) -> DfString { @dfir set_var "RepeatString" args(@out(DfString), text, times) }
+// `text` cut at every `separator`, pieces kept exactly (spaces too):
+// split("a, b", ",") is ["a", " b"].
+inline fn split(text: DfString, separator: DfString) -> DfList(DfString) {
+    @dfir set_var "SplitString" args(@out(DfList(DfString)), text, separator) tags("Strip Spaces" = "Disable")
+}
+// Like `split`, with spaces around each piece removed: split_trimmed("a, b", ",") is ["a", "b"].
+inline fn split_trimmed(text: DfString, separator: DfString) -> DfList(DfString) {
+    @dfir set_var "SplitString" args(@out(DfList(DfString)), text, separator) tags("Strip Spaces" = "Enable")
+}
 
 // ---- web requests ----
 //
@@ -477,8 +486,9 @@ comp Ordering = union { Less, Equal, Greater };
 comp Option = @lang("Option", comp fn(T: type) -> type { union { None, Some: T } });
 // ---- lists and dictionaries (Questions 085, 098, 099) -----------------------
 //
-// `DfList(T)` and `DfDict(DfString, V)` are DiamondFire's own lists and
-// dictionaries, copied on assignment. Indices start at 0 (DiamondFire's at 1;
+// `DfList(T)` and `DfDict(K, V)` are DiamondFire's own lists and
+// dictionaries, copied on assignment. Keys are `DfString` or an
+// `enum DfString` (stored as its text). Indices start at 0 (DiamondFire's at 1;
 // the methods add 1). A struct element is stored as a dictionary from field
 // name to value, or, with a single runtime field, as that value. `xs[i]` and
 // `d[k]` call `index`: one block, and unspecified when the element is missing;
@@ -524,17 +534,17 @@ comp ListMethods = @lang("DfList", comp fn(T: type) -> type { struct {
 
 comp DictMethods = @lang("DfDict", comp fn(K: type, V: type) -> type { struct {
     inline fn len(self: DfDict(K, V)) -> DfNum { @dfir set_var "GetDictSize" args(@out(DfNum), self) }
-    inline fn contains_key(self: DfDict(K, V), k: K) -> bool { @dfir if_var "DictHasKey" args(self, k) }
+    inline fn contains_key(self: DfDict(K, V), k: K) -> bool { @dfir if_var "DictHasKey" args(self, @elem(K, k)) }
     // `d[k]`: unchecked.
     inline fn index(self: DfDict(K, V), k: K) -> V {
-        @unelem(V, @dfir set_var "GetDictValue" args(@out(@elem_ty(V)), self, k))
+        @unelem(V, @dfir set_var "GetDictValue" args(@out(@elem_ty(V)), self, @elem(K, k)))
     }
     inline fn get(self: DfDict(K, V), k: K) -> Option(V) {
         if self.contains_key(k) { .Some(self[k]) } else { .None }
     }
     // `d[k] = v`: adds or replaces.
-    inline fn set(mut self: DfDict(K, V), k: K, v: V) { @dfir set_var "SetDictValue" args(self, k, @elem(V, v)) }
-    inline fn remove(mut self: DfDict(K, V), k: K) { @dfir set_var "RemoveDictEntry" args(self, k) }
+    inline fn set(mut self: DfDict(K, V), k: K, v: V) { @dfir set_var "SetDictValue" args(self, @elem(K, k), @elem(V, v)) }
+    inline fn remove(mut self: DfDict(K, V), k: K) { @dfir set_var "RemoveDictEntry" args(self, @elem(K, k)) }
     inline fn keys(self: DfDict(K, V)) -> DfList(K) { @dfir set_var "GetDictKeys" args(@out(DfList(K)), self) }
     inline fn values(self: DfDict(K, V)) -> DfList(V) { @dfir set_var "GetDictValues" args(@out(DfList(V)), self) }
     inline fn clear(mut self: DfDict(K, V)) { @dfir set_var "ClearDict" args(self) }
