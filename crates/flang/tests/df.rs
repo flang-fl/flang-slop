@@ -1031,6 +1031,34 @@ fn stored_tables_hold_nested_lists_and_run_before_startup_code() {
 }
 
 #[test]
+fn potion_effects() {
+    let lines = ok("fn h(e: df.events.Chat) {
+            let p = e.player();
+            let level = df.text_length(e.message());
+            p.give_potion(df.potion(\"speed\", 200, 1), .Shown, .Overwrite, .Regular);
+            p.give_potion(df.potion(\"jump_boost\", 100, level), .Hidden, .Keep, .Hidden);
+            p.give_potion(df.potion_infinite(\"night_vision\", 0), .Hidden, .Overwrite, .Ambient);
+            p.remove_potion(df.potion(\"speed\", 1, 0));
+            p.clear_potions();
+        }");
+    let t = text(&lines);
+    for needle in [
+        "player_action \"GivePotion\" (potion(speed, 200t, amp 1))",
+        "SetPotionAmp",
+        "[Show Icon=False, Overwrite Effect=False, Effect Particles=None]",
+        "Effect Particles=Ambient",
+        "potion(night_vision, 1000000t, amp 0)",
+        "RemovePotion",
+        "ClearPotions",
+    ] {
+        assert!(t.contains(needle), "missing {needle:?} in:\n{t}");
+    }
+    let json = serde_json::to_string(&lines.iter().map(flang::df::ir::line_json).collect::<Vec<_>>()).unwrap();
+    assert!(json.contains(r#""pot":"minecraft:speed","dur":200,"amp":1"#) || json.contains(r#""amp":1,"dur":200"#), "{json}");
+    fails("fn h(e: df.events.Join) { e.player().give_potion(df.potion(\"zoomies\", 20, 0), .Shown, .Overwrite, .Regular); }", "unknown potion effect `zoomies`");
+}
+
+#[test]
 fn web_requests_and_text_helpers() {
     let t = text(&ok("fn h(e: df.events.PlotStartup) {
             let r = df.web_get(\"https://example.com/latest.json\");

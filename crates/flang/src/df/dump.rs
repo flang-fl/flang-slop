@@ -168,6 +168,11 @@ impl Dump {
         self.raw["versions"][item].as_u64().unwrap_or(0)
     }
 
+    /// `id` without namespace, as in `speed`.
+    pub fn potion_exists(&self, id: &str) -> bool {
+        self.raw["potions"].as_array().is_some_and(|p| p.iter().any(|p| p["potionId"] == id))
+    }
+
     /// `id` without namespace, as in `dust`.
     pub fn particle_exists(&self, id: &str) -> bool {
         self.raw["particles"].as_array().is_some_and(|p| p.iter().any(|p| p["particleId"] == id))

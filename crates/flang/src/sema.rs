@@ -341,6 +341,7 @@ impl Compiler {
             ("DfVector", Ty::DfVector),
             ("DfSound", Ty::DfSound),
             ("DfParticle", Ty::DfParticle),
+            ("DfPotion", Ty::DfPotion),
             ("DfItem", Ty::DfItem),
             ("BuildContext", Ty::Union(0)),
             ("DfTarget", Ty::DfTarget),
@@ -445,6 +446,7 @@ impl Compiler {
             Ty::DfVector => "DfVector".into(),
             Ty::DfSound => "DfSound".into(),
             Ty::DfParticle => "DfParticle".into(),
+            Ty::DfPotion => "DfPotion".into(),
             Ty::DfItem => "DfItem".into(),
             Ty::DfList(i) => format!("DfList({})", self.ty_name(self.lists[i as usize])),
             Ty::DfDict(i) => {
@@ -3308,6 +3310,44 @@ impl Compiler {
                 }
                 Ok(Val::rt(Ty::DfParticle, DfItem::Part { id, amount: amount as i64, horizontal, vertical, data }, false))
             }
+            // `@potion(id, ticks, amplifier)`: a potion effect. Constant numbers
+            // make one item; runtime ones set the duration and amplifier on it.
+            "potion" => {
+                arity(3)?;
+                let id = self.comp_str(&args[0], env, "a potion id")?;
+                let id = id.strip_prefix("minecraft:").unwrap_or(&id).to_owned();
+                if !dump().potion_exists(&id) {
+                    return err(args[0].span, format!("unknown potion effect `{id}` (not in the bundled action dump)"));
+                }
+                let ticks = self.expr(&args[1], env, cx, Some(Ty::DfNum))?;
+                let ticks = self.coerce(ticks, Ty::DfNum, args[1].span)?;
+                let amplifier = self.expr(&args[2], env, cx, Some(Ty::DfNum))?;
+                let amplifier = self.coerce(amplifier, Ty::DfNum, args[2].span)?;
+                let (t, a) = (self.const_num(ticks.clone()), self.const_num(amplifier.clone()));
+                for (n, a) in [(t, &args[1]), (self.const_num(amplifier.clone()), &args[2])] {
+                    if let Some(n) = n && (n.fract() != 0.0 || n < 0.0) {
+                        return err(a.span, "a potion's duration and amplifier are whole numbers, 0 or more");
+                    }
+                }
+                let item = DfItem::Pot { id, ticks: t.unwrap_or(1.0) as i64, amplifier: a.unwrap_or(0.0) as i64 };
+                if t.is_some() && a.is_some() {
+                    return Ok(Val::rt(Ty::DfPotion, item, false));
+                }
+                if cx.comp {
+                    return err(span, "a potion with a runtime duration or amplifier is made on DiamondFire");
+                }
+                let out = DfItem::line(cx.temp());
+                cx.action(set_var("=", vec![out.clone(), item]));
+                if t.is_none() {
+                    let (n, _, _) = self.item_of(ticks, cx, span)?;
+                    cx.action(set_var("SetPotionDur", vec![out.clone(), n]));
+                }
+                if a.is_none() {
+                    let (n, _, _) = self.item_of(amplifier, cx, span)?;
+                    cx.action(set_var("SetPotionAmp", vec![out.clone(), n]));
+                }
+                Ok(Val::rt(Ty::DfPotion, out, false))
+            }
             "item" => {
                 if !(1..=2).contains(&args.len()) {
                     return err(span, "`@item` takes an id and optionally a count");
@@ -4133,8 +4173,8 @@ fn stray_diag(c: Ctrl, span: Span) -> Diag {
 
 /// Builtin type names. A declaration may not reuse one: inside its file or
 /// struct it would hide the type, so `x: f64` there would name the declaration.
-const BUILTIN_TYPE_NAMES: [&str; 15] = [
-    "i32", "f64", "bool", "str", "type", "DfNum", "DfString", "DfStyled", "DfLocation", "DfVector", "DfSound", "DfParticle", "DfItem",
+const BUILTIN_TYPE_NAMES: [&str; 16] = [
+    "i32", "f64", "bool", "str", "type", "DfNum", "DfString", "DfStyled", "DfLocation", "DfVector", "DfSound", "DfParticle", "DfPotion", "DfItem",
     "BuildContext", "DfTarget",
 ];
 

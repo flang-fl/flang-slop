@@ -22,6 +22,14 @@ inline fn vec(comp x: f64, comp y: f64, comp z: f64) -> DfVector { @vec(x, y, z)
 inline fn sound(comp id: str) -> DfSound { @sound(id) }
 inline fn sound_pitched(comp id: str, comp pitch: f64, comp volume: f64) -> DfSound { @sound(id, pitch, volume) }
 
+// A potion effect, checked against the action dump: `potion("speed", 200, 1)`
+// is 10 seconds of Speed II. `ticks` is the duration (20 per second) and
+// `amplifier` the level minus one (0 is level I). Constant numbers make one
+// value; runtime numbers cost a block each.
+inline fn potion(comp id: str, ticks: DfNum, amplifier: DfNum) -> DfPotion { @potion(id, ticks, amplifier) }
+// A potion effect that never runs out.
+inline fn potion_infinite(comp id: str, amplifier: DfNum) -> DfPotion { @potion(id, 1000000, amplifier) }
+
 inline fn item(comp id: str) -> DfItem { @item(id) }
 inline fn items(comp id: str, comp count: i32) -> DfItem { @item(id, count) }
 
@@ -199,6 +207,29 @@ comp Player = struct {
     inline fn boss_bar(self: Player, title: DfStyled, current: DfNum, max: DfNum, slot: DfNum, color: BossBarColor) {
         self.select();
         @dfir player_action "SetBossBar" args(title, current, max, slot) tags("Bar Color" = color, ..default);
+        reset_selection();
+    }
+    // ---- potion effects ----
+    //
+    //     p.give_potion(df.potion("speed", 200, 1), .Shown, .Overwrite, .Regular);
+    //
+    // Gives `effect`. `icon` shows it in the inventory and HUD, `overwrite`
+    // replaces an effect of the same kind the player already has (`.Keep`
+    // leaves it), `particles` are the swirls around the player.
+    inline fn give_potion(self: Player, effect: DfPotion, icon: PotionIcon, overwrite: PotionOverwrite, particles: PotionParticles) {
+        self.select();
+        @dfir player_action "GivePotion" args(effect) tags("Show Icon" = icon, "Overwrite Effect" = overwrite, "Effect Particles" = particles);
+        reset_selection();
+    }
+    // Removes effects of `effect`'s kind (its duration and amplifier don't matter).
+    inline fn remove_potion(self: Player, effect: DfPotion) {
+        self.select();
+        @dfir player_action "RemovePotion" args(effect);
+        reset_selection();
+    }
+    inline fn clear_potions(self: Player) {
+        self.select();
+        @dfir player_action "ClearPotions";
         reset_selection();
     }
     // ---- menus ----
@@ -554,6 +585,11 @@ comp DictMethods = @lang("DfDict", comp fn(K: type, V: type) -> type { struct {
 inline fn ordering(c: DfNum) -> Ordering { if c < 0 { .Less } else if c == 0 { .Equal } else { .Greater } }
 
 // A boss bar's color; each value is DiamondFire's option name.
+// The tags of Give Potion Effect; each value is DiamondFire's option name.
+comp PotionIcon = enum DfString { Shown = "True"; Hidden = "False"; };
+comp PotionOverwrite = enum DfString { Overwrite = "True"; Keep = "False"; };
+comp PotionParticles = enum DfString { Regular = "Regular"; Ambient = "Ambient"; Hidden = "None"; };
+
 comp BossBarColor = enum DfString {
     Red = "Red";
     Purple = "Purple";

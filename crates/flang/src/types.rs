@@ -28,6 +28,7 @@ pub enum Ty {
     DfVector,
     DfSound,
     DfParticle,
+    DfPotion,
     DfItem,
     /// Index into `Compiler::lists` (element type).
     DfList(u32),
@@ -61,6 +62,7 @@ impl Ty {
             Ty::DfVector => "vec",
             Ty::DfSound => "snd",
             Ty::DfParticle => "part",
+            Ty::DfPotion => "pot",
             Ty::DfItem => "item",
             Ty::DfList(_) => "list",
             Ty::DfDict(_) => "dict",

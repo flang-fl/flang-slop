@@ -75,6 +75,9 @@ pub enum Item {
     /// A particle effect: its id without namespace, the cluster, and its
     /// data fields in DiamondFire's JSON names.
     Part { id: String, amount: i64, horizontal: f64, vertical: f64, data: Vec<(String, Json)> },
+    /// A potion effect: id without namespace, duration in ticks, amplifier
+    /// (0 is level I).
+    Pot { id: String, ticks: i64, amplifier: i64 },
     Item(String),
     Var { name: String, scope: Scope },
     GVal { name: String, target: String },
@@ -113,6 +116,15 @@ impl Item {
                     "data": data.iter().cloned().collect::<serde_json::Map<String, Json>>(),
                 }),
             ),
+            Item::Pot { id, ticks, amplifier } => (
+                "pot",
+                json!({
+                    "pot": format!("minecraft:{id}"),
+                    "dur": ticks,
+                    "amp": amplifier,
+                    "mappingVersion": d.version("potion_mapping"),
+                }),
+            ),
             Item::Item(snbt) => ("item", json!({ "item": snbt })),
             Item::Var { name, scope: Scope::Bucket } => {
                 let (name, key, namespace) = split_bucket_name(name);
@@ -144,6 +156,7 @@ impl Item {
                 let fields: Vec<String> = data.iter().map(|(k, v)| format!(", {k}={v}")).collect();
                 format!("particle({id}, {amount}, {horizontal}/{vertical}{})", fields.concat())
             }
+            Item::Pot { id, ticks, amplifier } => format!("potion({id}, {ticks}t, amp {amplifier})"),
             Item::Item(snbt) => format!("item({snbt})"),
             Item::Var { name, scope } => match scope {
                 Scope::Line => format!("${name}"),
