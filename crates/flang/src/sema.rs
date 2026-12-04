@@ -256,6 +256,8 @@ pub const INSTANCE_COMPLETION_SENTINEL: &str = "__flang_complete_instance__";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompletionKind {
     Field,
+    /// A field still to set in a struct literal: inserted as `name = `.
+    FieldInit,
     Method,
     Function,
     Type,
@@ -424,7 +426,15 @@ impl Compiler {
         }
         let base = self.sources.get(span.file).path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf));
         let full = base.unwrap_or_default().join(path);
-        Ok(Val::Type(self.load_path(&full).map_err(|d| Diag::error(span, d.message))?))
+        // An error inside the imported file stays there; the import is where
+        // it was reached from, as for a call into another file.
+        Ok(Val::Type(self.load_path(&full).map_err(|mut d| {
+            if d.span.is_none() {
+                return Diag::error(span, d.message);
+            }
+            d.call_sites.push(span);
+            d
+        })?))
     }
 
     // ---- names -------------------------------------------------------------
@@ -1601,6 +1611,28 @@ impl Compiler {
         };
         let Ty::Struct(sid) = ty else { unreachable!() };
         let decl_fields = self.structs[sid as usize].fields.clone();
+        // `Name { a = 1, <cursor> }`: the fields not yet given, required first.
+        if fields.iter().any(|(n, _)| n.name == COMPLETION_SENTINEL) {
+            let info = &self.structs[sid as usize];
+            let mut out = Vec::new();
+            for (i, (name, fty)) in decl_fields.iter().enumerate() {
+                if fields.iter().any(|(n, _)| n.name == *name) {
+                    continue;
+                }
+                let default = info.field_defaults.get(i).cloned().flatten().map(|d| {
+                    let text = &self.sources.get(d.span.file).text;
+                    text[d.span.lo as usize..d.span.hi as usize].to_owned()
+                });
+                let detail = match &default {
+                    Some(d) => format!("{name}: {} = {d}", self.ty_name(*fty)),
+                    None => format!("{name}: {} (required)", self.ty_name(*fty)),
+                };
+                out.push((default.is_some(), Completion { label: name.clone(), kind: CompletionKind::FieldInit, detail, def: info.field_spans.get(i).copied() }));
+            }
+            out.sort_by_key(|(has_default, _)| *has_default);
+            self.completion = Some(out.into_iter().map(|(_, c)| c).collect());
+            return err(span, "completion");
+        }
         let mut values: Vec<Option<Val>> = vec![None; decl_fields.len()];
         for (name, value) in fields {
             let Some(i) = decl_fields.iter().position(|f| f.0 == name.name) else {

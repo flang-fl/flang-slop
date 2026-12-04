@@ -6,6 +6,10 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.lsp.api.LspServerSupportProvider
 import com.intellij.platform.lsp.api.ProjectWideLspServerDescriptor
+import com.intellij.platform.lsp.api.customization.LspCustomization
+import com.intellij.platform.lsp.api.customization.LspRenameCustomizer
+import com.intellij.platform.lsp.api.customization.LspRenameSupport
+import com.intellij.psi.PsiFile
 import dev.flang.intellij.FlangFileType
 import dev.flang.intellij.settings.FlangToolchain
 
@@ -23,6 +27,14 @@ class FlangLspServerSupportProvider : LspServerSupportProvider {
 
 class FlangLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor(project, "flang") {
     override fun isSupportedFile(file: VirtualFile) = file.fileType == FlangFileType.INSTANCE
+
+    // The platform only renames through the server in plain-text files by
+    // default; flang files have their own language, so opt in.
+    override val lspCustomization: LspCustomization = object : LspCustomization() {
+        override val renameCustomizer: LspRenameCustomizer = object : LspRenameSupport() {
+            override fun shouldRunRename(psiFile: PsiFile): Boolean = psiFile.fileType == FlangFileType.INSTANCE
+        }
+    }
 
     override fun createCommandLine(): GeneralCommandLine {
         val server = FlangToolchain.server(project)

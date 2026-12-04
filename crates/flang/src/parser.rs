@@ -411,6 +411,8 @@ impl Parser {
                 let args = self.call_args()?;
                 let span = expr.span.to(self.prev_span());
                 expr = Expr { kind: ExprKind::Call(Box::new(expr), args), span };
+            } else if !no_struct && self.is(&Tok::LBrace) && is_path(&expr) && matches!((self.peek_at(1), self.peek_at(2)), (Some(Tok::Ident(_)), Some(Tok::Colon))) {
+                return Err(self.struct_colon_error());
             } else if !no_struct && self.is(&Tok::LBrace) && is_path(&expr) && self.struct_lit_ahead() {
                 self.bump();
                 let mut fields = Vec::new();
@@ -431,6 +433,33 @@ impl Parser {
             }
         }
         Ok(expr)
+    }
+
+    /// `Name { field: value }`: written like a declaration. The quick fix
+    /// turns every top-level `field:` of the literal into `field =`.
+    fn struct_colon_error(&self) -> Diag {
+        let first = self.tokens[self.pos + 2].1;
+        let mut d = Diag::error(first, "a struct literal sets fields with `=`, not `:`")
+            .note("write `Name { field = value, ... }`; `field: Type` is how a struct declares a field (Question 076)");
+        let mut depth = 0usize;
+        let mut i = self.pos;
+        while let Some((tok, span)) = self.tokens.get(i) {
+            match tok {
+                Tok::LBrace | Tok::LParen | Tok::LBracket => depth += 1,
+                Tok::RBrace | Tok::RParen | Tok::RBracket => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                Tok::Colon if depth == 1 && matches!(self.tokens.get(i - 1), Some((Tok::Ident(_), _))) => {
+                    d = d.fix("Use `=` for struct fields", *span, " =");
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        d
     }
 
     fn struct_lit_ahead(&self) -> bool {

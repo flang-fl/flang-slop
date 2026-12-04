@@ -1059,6 +1059,24 @@ fn potion_effects() {
 }
 
 #[test]
+fn struct_literal_with_colons_explains_and_fixes() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("lib.fl"), "comp S = struct { a: DfNum, b: DfNum };\ncomp X = S { a: 1, b: (2) };\n").unwrap();
+    let main = dir.path().join("main.fl");
+    std::fs::write(&main, format!("comp df = @import(\"df\");\ncomp lib = @import(\"lib.fl\");\nfn h(e: df.events.Join) {{ df.debug(\"{{lib.X.a}}\"); }}\n{BUILD}")).unwrap();
+    let Err((c, d)) = flang::compile_df(&main) else { panic!("expected an error") };
+    assert!(d.message.contains("sets fields with `=`, not `:`"), "{}", d.message);
+    // Reported in the imported file, reached from the import.
+    let span = d.span.unwrap();
+    assert!(c.sources.get(span.file).name.ends_with("lib.fl"), "{}", c.sources.get(span.file).name);
+    assert_eq!(d.call_sites.len(), 1);
+    assert!(c.sources.get(d.call_sites[0].file).name.ends_with("main.fl"));
+    // One fix per field, all at the top level of the literal.
+    assert_eq!(d.fixes.len(), 2, "{:?}", d.fixes);
+    assert!(d.fixes.iter().all(|f| f.replacement == " ="));
+}
+
+#[test]
 fn web_requests_and_text_helpers() {
     let t = text(&ok("fn h(e: df.events.PlotStartup) {
             let r = df.web_get(\"https://example.com/latest.json\");

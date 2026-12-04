@@ -30,7 +30,8 @@ use lsp_types::notification::{
 };
 use lsp_types::request::{
     CodeActionRequest, CodeLensRequest, Completion as CompletionRequest, DocumentSymbolRequest, ExecuteCommand,
-    GotoDefinition, HoverRequest, InlayHintRequest, References, Request as _, ShowDocument, SignatureHelpRequest,
+    GotoDefinition, HoverRequest, InlayHintRequest, PrepareRenameRequest, References, Rename, Request as _,
+    ShowDocument, SignatureHelpRequest,
 };
 use lsp_types::*;
 use text::{offset_to_position, path_to_uri, position_to_offset, uri_to_path};
@@ -43,13 +44,14 @@ const KEYWORDS: &[&str] = &[
 const BUILTINS: &[(&str, &str)] = &[
     ("import", "@import(\"df\") — load a file or the DiamondFire standard library"),
     ("if", "@if cond { } else { } — compile-time conditional; only the chosen branch is checked"),
+    ("for", "@for x in list { } — compile-time loop: the body once per element (or `0..n`)"),
     ("compile_error", "@compile_error(\"message\") — stop compilation with an error"),
     ("compile_log", "@compile_log(value) — print a value during compilation"),
     ("type_name", "@type_name(T) — the name of a type as a `str`"),
     ("read_file", "@read_file(\"path\") — file contents as a compile-time `str`"),
     ("env", "@env(\"NAME\") — an environment variable at compile time"),
     ("dfir", "@dfir block \"Action\" [target \"T\"] [not] [args(..)] [tags(..)] — emit one DF code block"),
-    ("var", "@var(scope, \"name\", T) — a DF variable place"),
+    ("var", "@var(T, \"name\", \"scope\") — a DF variable place; scope is game, save, local or line"),
     ("num", "@num(x) — convert to `DfNum`"),
     ("df_raw", "@df_raw(n) — the `DfNum` whose raw 64-bit value is `n` (thousandths)"),
     ("styled", "@styled(text) — styled-text (MiniMessage) value"),
@@ -57,6 +59,8 @@ const BUILTINS: &[(&str, &str)] = &[
     ("vec", "@vec(x, y, z) — vector value"),
     ("sound", "@sound(\"id\") — sound value"),
     ("item", "@item(\"id\") — item value"),
+    ("particle", "@particle(\"id\", amount, spread_h, spread_v, \"key\", value, ...) — particle effect (std: df.particles)"),
+    ("potion", "@potion(\"id\", ticks, amplifier) — potion effect (std: df.potion)"),
     ("reinterpret", "@reinterpret(T, value) — change a DF value's static type"),
     ("out", "@out(T) — output slot of a `@dfir` action"),
 ];
@@ -73,6 +77,7 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
         hover_provider: Some(HoverProviderCapability::Simple(true)),
         definition_provider: Some(OneOf::Left(true)),
         references_provider: Some(OneOf::Left(true)),
+        rename_provider: Some(OneOf::Right(RenameOptions { prepare_provider: Some(true), work_done_progress_options: Default::default() })),
         document_symbol_provider: Some(OneOf::Left(true)),
         completion_provider: Some(CompletionOptions {
             trigger_characters: Some(vec![".".into(), "@".into(), "\"".into()]),
@@ -241,6 +246,14 @@ impl Server {
                 parse(req).map(|p: GotoDefinitionParams| json(self.definition(p.text_document_position_params)))
             }
             References::METHOD => parse(req).map(|p: ReferenceParams| json(self.references(p))),
+            PrepareRenameRequest::METHOD => parse(req).map(|p: TextDocumentPositionParams| json(self.prepare_rename(&p))),
+            Rename::METHOD => match parse(req).map(|p: RenameParams| self.rename(p)) {
+                Some(Err(msg)) => {
+                    self.respond_err(id, lsp_server::ErrorCode::InvalidRequest as i32, &msg);
+                    return;
+                }
+                other => other.map(|r| json(r.ok())),
+            },
             DocumentSymbolRequest::METHOD => parse(req).map(|p: DocumentSymbolParams| json(self.symbols(p))),
             CompletionRequest::METHOD => parse(req).map(|p: CompletionParams| json(self.completion(p))),
             SignatureHelpRequest::METHOD => parse(req).map(|p: SignatureHelpParams| json(self.signature_help(p))),
@@ -454,6 +467,54 @@ impl Server {
         Some(spans.into_iter().filter_map(|s| location(&c.sources, s)).collect())
     }
 
+    /// The declaration at `pos` and every use of it whose text is its name:
+    /// what a rename changes. `Err` explains why it can't be renamed.
+    fn rename_targets(&self, pos: &TextDocumentPositionParams) -> Result<(String, Vec<Span>, Span), String> {
+        let (_, a, file, offset) = self.locate(pos).ok_or("nothing to rename here")?;
+        let c = &a.compiler;
+        let inside = |s: &Span| s.file == file && s.lo <= offset && offset <= s.hi;
+        let (used, def) = *c.refs.iter().find(|(u, d)| inside(u) || inside(d)).ok_or("nothing to rename here")?;
+        let def_path = c.sources.get(def.file).path.clone();
+        if def_path.is_none() || def_path.as_deref() == self.std_path.as_deref() {
+            return Err("this name is declared in the standard library".into());
+        }
+        let text_of = |s: Span| c.sources.get(s.file).text[s.lo as usize..s.hi as usize].to_owned();
+        let name = text_of(def);
+        let at = if inside(&used) { used } else { def };
+        let mut spans: Vec<Span> = c.refs.iter().filter(|(_, d)| *d == def).map(|(u, _)| *u).collect();
+        spans.push(def);
+        let mut seen = HashSet::new();
+        // Only spans that are exactly the name; a use recorded over a wider
+        // expression is left alone rather than rewritten wrongly.
+        spans.retain(|s| seen.insert(*s) && text_of(*s) == name);
+        Ok((name, spans, at))
+    }
+
+    fn prepare_rename(&self, pos: &TextDocumentPositionParams) -> Option<PrepareRenameResponse> {
+        let (name, _, at) = self.rename_targets(pos).ok()?;
+        let a = self.analyze_doc(&canonical(&pos.text_document.uri)?);
+        Some(PrepareRenameResponse::RangeWithPlaceholder { range: span_range(&a.compiler.sources, at), placeholder: name })
+    }
+
+    fn rename(&self, p: RenameParams) -> Result<WorkspaceEdit, String> {
+        let new = p.new_name.trim();
+        let valid = new.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+            && new.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && !KEYWORDS.contains(&new);
+        if !valid {
+            return Err(format!("`{new}` is not a valid name"));
+        }
+        let (_, spans, _) = self.rename_targets(&p.text_document_position)?;
+        let a = self.analyze_doc(&canonical(&p.text_document_position.text_document.uri).ok_or("unknown document")?);
+        let c = &a.compiler;
+        let mut changes: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
+        for s in spans {
+            let Some(path) = c.sources.get(s.file).path.clone() else { continue };
+            changes.entry(path_to_uri(&path)).or_default().push(TextEdit { range: span_range(&c.sources, s), new_text: new.to_owned() });
+        }
+        Ok(WorkspaceEdit { changes: Some(changes), ..Default::default() })
+    }
+
     fn symbols(&self, p: DocumentSymbolParams) -> Option<DocumentSymbolResponse> {
         let path = canonical(&p.text_document.uri)?;
         let text = self.text_of(&path);
@@ -497,6 +558,42 @@ impl Server {
                 items.push(item);
             }
         };
+
+        // 0. Where a struct literal's field name goes: the fields still to set.
+        if !member && let Some(type_path) = struct_literal_path(&text[..start]) {
+            let rank = |items: &mut Vec<CompletionItem>, list: &[flang::sema::Completion], sources: &SourceMap| {
+                for (i, c) in list.iter().enumerate() {
+                    let mut item = completion_item(c, sources);
+                    item.sort_text = Some(format!("{i:04}"));
+                    items.push(item);
+                }
+            };
+            for suffix in ["", " }", " };"] {
+                let patched = format!("{}{COMPLETION_SENTINEL} = 0{suffix}{}", &text[..start], &text[end..]);
+                if flang::parser::parse_file(FileId(0), &patched).is_err() {
+                    continue;
+                }
+                let a = self.analyze(&root, Some((&path, patched.clone())));
+                if let Some(list) = &a.compiler.completion
+                    && list.iter().all(|c| c.kind == CK::FieldInit)
+                {
+                    let mut items = Vec::new();
+                    rank(&mut items, list, &a.compiler.sources);
+                    return Some(CompletionResponse::Array(items));
+                }
+                // Not reached by the analysis: build the literal in a probe.
+                let probe = format!("{patched}\ncomp __flang_probe__ = {type_path} {{ {COMPLETION_SENTINEL} = 0 }};\n");
+                let a = self.analyze(&root, Some((&path, probe)));
+                if let Some(list) = &a.compiler.completion
+                    && list.iter().all(|c| c.kind == CK::FieldInit)
+                {
+                    let mut items = Vec::new();
+                    rank(&mut items, list, &a.compiler.sources);
+                    return Some(CompletionResponse::Array(items));
+                }
+                break;
+            }
+        }
 
         // 1. Analyze with the sentinel at the cursor: exact when the analysis reaches it.
         let mut parsable = None;
@@ -657,17 +754,27 @@ impl Server {
             if span.file != file || span.hi < lo || span.lo > hi {
                 continue;
             }
+            // Fixes with the same title are one action (every `field:` of a
+            // struct literal, say).
+            let mut grouped: Vec<(String, Vec<TextEdit>)> = Vec::new();
             for fix in d.fixes.iter().filter(|f| f.span.file == file) {
                 let edit = TextEdit { range: span_range(&c.sources, fix.span), new_text: fix.replacement.clone() };
+                match grouped.iter_mut().find(|g| g.0 == fix.title) {
+                    Some(g) => g.1.push(edit),
+                    None => grouped.push((fix.title.clone(), vec![edit])),
+                }
+            }
+            let single = grouped.len() == 1;
+            for (title, edits) in grouped {
                 actions.push(CodeActionOrCommand::CodeAction(CodeAction {
-                    title: fix.title.clone(),
+                    title,
                     kind: Some(CodeActionKind::QUICKFIX),
                     diagnostics: None,
                     edit: Some(WorkspaceEdit {
-                        changes: Some(HashMap::from([(p.text_document.uri.clone(), vec![edit])])),
+                        changes: Some(HashMap::from([(p.text_document.uri.clone(), edits)])),
                         ..Default::default()
                     }),
-                    is_preferred: Some(d.fixes.len() == 1),
+                    is_preferred: Some(single),
                     ..Default::default()
                 }));
             }
@@ -1003,7 +1110,7 @@ fn doc_comment(text: &str, d: Span) -> String {
 
 fn completion_item(c: &Completion, sources: &SourceMap) -> CompletionItem {
     let kind = match c.kind {
-        CK::Field => CompletionItemKind::FIELD,
+        CK::Field | CK::FieldInit => CompletionItemKind::FIELD,
         CK::Method => CompletionItemKind::METHOD,
         CK::Function => CompletionItemKind::FUNCTION,
         CK::Type => CompletionItemKind::STRUCT,
@@ -1014,7 +1121,58 @@ fn completion_item(c: &Completion, sources: &SourceMap) -> CompletionItem {
     let documentation = c.def.map(|d| doc_comment(&sources.get(d.file).text, d)).filter(|s| !s.is_empty()).map(|s| {
         Documentation::MarkupContent(MarkupContent { kind: MarkupKind::Markdown, value: s })
     });
-    CompletionItem { label: c.label.clone(), kind: Some(kind), detail: Some(c.detail.clone()), documentation, ..Default::default() }
+    let insert_text = (c.kind == CK::FieldInit).then(|| format!("{} = ", c.label));
+    CompletionItem { label: c.label.clone(), kind: Some(kind), detail: Some(c.detail.clone()), documentation, insert_text, ..Default::default() }
+}
+
+/// The type path written before the `{` that opens the struct literal around
+/// `before`'s end (`df.Saved(DfNum)`, `particles.dust("#F00")`), if the cursor
+/// is where a field name goes: right after that `{` or after a `,`.
+fn struct_literal_path(before: &str) -> Option<String> {
+    let trimmed = before.trim_end();
+    if !(trimmed.ends_with('{') || trimmed.ends_with(',')) {
+        return None;
+    }
+    // The innermost unclosed `{`.
+    let mut depth = 0i32;
+    let mut open = None;
+    for (i, c) in trimmed.char_indices().rev() {
+        match c {
+            '}' | ')' | ']' => depth += 1,
+            '(' | '[' if depth > 0 => depth -= 1,
+            '(' | '[' => return None,
+            '{' if depth > 0 => depth -= 1,
+            '{' => {
+                open = Some(i);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let head = trimmed[..open?].trim_end();
+    // Back over identifiers, dots, and balanced call arguments.
+    let bytes = head.as_bytes();
+    let mut i = head.len();
+    let mut parens = 0;
+    while i > 0 {
+        let c = bytes[i - 1] as char;
+        if parens > 0 {
+            if c == ')' { parens += 1 } else if c == '(' { parens -= 1 }
+        } else if c == ')' {
+            parens = 1;
+        } else if !(c.is_alphanumeric() || c == '_' || c == '.') {
+            break;
+        }
+        i -= 1;
+    }
+    let path = head[i..].trim();
+    // `fn f() {`, `if ready {`, `-> T {`, `match v {`: a block, not a literal.
+    let before_path = head[..i].trim_end();
+    let prev_word = before_path.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+    if before_path.ends_with("->") || ["fn", "if", "while", "match", "in", "else", "struct", "union", "enum", "impl", "trait", "for"].contains(&prev_word) {
+        return None;
+    }
+    (!path.is_empty() && path.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')).then(|| path.to_owned())
 }
 
 #[allow(deprecated)]
