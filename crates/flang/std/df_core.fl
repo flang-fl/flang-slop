@@ -267,6 +267,57 @@ comp Player = struct {
         reset_selection();
     }
 
+    // ---- scoreboard sidebar ----
+    //
+    //     p.show_sidebar();
+    //     p.sidebar_title("<gold>My Game");
+    //     p.hide_score_numbers();
+    //     p.set_score("<yellow>Coins: 5", 2);
+    //
+    // Each player has their own sidebar. Lines are sorted by score, highest
+    // first. DiamondFire knows a line by its text, so to change a line's
+    // text, `remove_score` the old text and `set_score` the new one.
+    inline fn show_sidebar(self: Player) {
+        self.select();
+        @dfir player_action "SetSidebar" tags("Sidebar" = "Enable");
+        reset_selection();
+    }
+    inline fn hide_sidebar(self: Player) {
+        self.select();
+        @dfir player_action "SetSidebar" tags("Sidebar" = "Disable");
+        reset_selection();
+    }
+    // The sidebar's title line.
+    inline fn sidebar_title(self: Player, title: DfStyled) {
+        self.select();
+        @dfir player_action "SetScoreObj" args(title);
+        reset_selection();
+    }
+    inline fn set_score(self: Player, line: DfStyled, score: DfNum) {
+        self.select();
+        @dfir player_action "SetScore" args(line, score);
+        reset_selection();
+    }
+    inline fn remove_score(self: Player, line: DfStyled) {
+        self.select();
+        @dfir player_action "RemoveScore" args(line);
+        reset_selection();
+    }
+    // Starts the scoreboard over: removes every line, resets the title and
+    // number format, and hides the sidebar (DiamondFire replaces the
+    // objective). Call `sidebar_title`, `show_sidebar`, ... again after it.
+    inline fn clear_scores(self: Player) {
+        self.select();
+        @dfir player_action "ClearScoreboard";
+        reset_selection();
+    }
+    // Hides the red score numbers on the right of every line.
+    inline fn hide_score_numbers(self: Player) {
+        self.select();
+        @dfir player_action "ScoreDefFormat" tags("Number Format" = "Blank");
+        reset_selection();
+    }
+
     inline fn health(self: Player) -> DfNum {
         self.select();
         let value = @dfir game_value "Current Health" target "Selection";

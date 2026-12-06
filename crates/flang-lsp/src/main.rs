@@ -568,8 +568,34 @@ impl Server {
                     items.push(item);
                 }
             };
-            for suffix in ["", " }", " };"] {
-                let patched = format!("{}{COMPLETION_SENTINEL} = 0{suffix}{}", &text[..start], &text[end..]);
+            // `,` when fields follow the cursor (`Name {| a = 1 }`); `}` or
+            // `};` when the literal is not closed yet.
+            // A `comp` being written may lack the `;` after its `}`.
+            let rest = &text[end..];
+            let close = {
+                let mut depth = 0i32;
+                rest.char_indices().find_map(|(i, c)| {
+                    match c {
+                        '{' | '(' | '[' => depth += 1,
+                        '}' | ')' | ']' if depth > 0 => depth -= 1,
+                        '}' => return Some(i + 1),
+                        _ => {}
+                    }
+                    None
+                })
+            };
+            let closed = close.map(|i| format!("{};{}", &rest[..i], &rest[i..]));
+            let mut variants: Vec<String> = Vec::new();
+            for suffix in ["", ","] {
+                variants.push(format!("{}{COMPLETION_SENTINEL} = 0{suffix}{rest}", &text[..start]));
+                if let Some(closed) = &closed {
+                    variants.push(format!("{}{COMPLETION_SENTINEL} = 0{suffix}{closed}", &text[..start]));
+                }
+            }
+            for suffix in [" }", " };"] {
+                variants.push(format!("{}{COMPLETION_SENTINEL} = 0{suffix}{rest}", &text[..start]));
+            }
+            for patched in variants {
                 if flang::parser::parse_file(FileId(0), &patched).is_err() {
                     continue;
                 }
