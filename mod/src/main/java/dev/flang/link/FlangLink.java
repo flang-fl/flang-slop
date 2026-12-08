@@ -7,12 +7,14 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallba
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.Style;
+import net.minecraft.resources.Identifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -29,6 +31,9 @@ public final class FlangLink implements ClientModInitializer {
     private static PlaceJob pending;
     private static int pendingTicks;
     private static PlaceJob active;
+    /** A `flang watch` waiting for approval, and the one running. */
+    private static WatchSession pendingWatch;
+    private static WatchSession watch;
     /** Accept requests without asking until the game restarts. */
     private static boolean trusted;
 
@@ -39,8 +44,15 @@ public final class FlangLink implements ClientModInitializer {
         ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
             if (!overlay) onSystemMessage(message.getString());
         });
+        HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("flang-link", "watch"), (graphics, delta) -> {
+            if (watch != null) watch.render(graphics, delta);
+        });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
             DEV.reset();
+            if (pendingWatch != null) pendingWatch.stop("disconnected from the server");
+            pendingWatch = null;
+            if (watch != null) watch.stop("disconnected from the server");
+            watch = null;
             if (active != null) active.fail("disconnected from the server");
             if (pending != null) pending.fail("disconnected from the server");
             active = null;
@@ -50,10 +62,11 @@ public final class FlangLink implements ClientModInitializer {
                 ClientCommands.literal("flang")
                         .then(ClientCommands.literal("accept").executes(c -> { accept(); return 1; }))
                         .then(ClientCommands.literal("cancel").executes(c -> { cancel(); return 1; }))
+                        .then(ClientCommands.literal("stop").executes(c -> { stopWatch(); return 1; }))
                         .then(ClientCommands.literal("trust").executes(c -> {
                             trusted = true;
                             say(Component.literal("Placement requests are accepted without asking until you restart the game."));
-                            if (pending != null) accept();
+                            if (pending != null || pendingWatch != null) accept();
                             return 1;
                         }))
                         .then(ClientCommands.literal("untrust").executes(c -> {
@@ -74,6 +87,17 @@ public final class FlangLink implements ClientModInitializer {
 
     /** Called on the client thread by {@link LinkServer} for each request. */
     static void offer(PlaceJob job) {
+        if (job.watch != null) {
+            // Approved with its session.
+            if (watch != job.watch) {
+                job.fail("the watch session has ended");
+            } else if (active != null) {
+                job.fail("another placement is already in progress");
+            } else {
+                start(job);
+            }
+            return;
+        }
         if (active != null || pending != null) {
             job.fail("another placement is already in progress");
             return;
@@ -99,12 +123,78 @@ public final class FlangLink implements ClientModInitializer {
         say(ask);
     }
 
+    /** Called on the client thread by {@link LinkServer} when `flang watch` connects. */
+    static void offerWatch(WatchSession session) {
+        if (watch != null || pendingWatch != null) {
+            session.stop("another flang watch is already running; stop it with /flang stop");
+            return;
+        }
+        if (Minecraft.getInstance().player == null) {
+            session.stop("not in a world");
+            return;
+        }
+        if (trusted) {
+            startWatch(session);
+            return;
+        }
+        pendingWatch = session;
+        pendingTicks = 0;
+        MutableComponent ask = Component.literal("flang watch wants to place " + session.source
+                + " on your plot whenever it changes, replacing lines with the same name. ");
+        ask.append(button("[Accept]", "/flang accept", ChatFormatting.GREEN));
+        ask.append(" ");
+        ask.append(button("[Always this session]", "/flang trust", ChatFormatting.AQUA));
+        ask.append(" ");
+        ask.append(button("[Cancel]", "/flang cancel", ChatFormatting.RED));
+        say(ask);
+    }
+
+    private static void startWatch(WatchSession session) {
+        watch = session;
+        session.setStatus("watching for changes", false);
+        session.events.add(PlaceJob.event("watching", null, null));
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player != null && mc.getConnection() != null && !(DEV.known() && mc.player.isCreative())) {
+            mc.getConnection().sendCommand("dev");
+        }
+    }
+
+    private static void stopWatch() {
+        if (watch == null) {
+            say(Component.literal("No flang watch is running."));
+            return;
+        }
+        if (active != null && active.watch == watch) {
+            active.fail("flang watch was stopped");
+            active.cleanup();
+            active = null;
+        }
+        watch.stop("stopped in game");
+        watch = null;
+        say(Component.literal("Stopped flang watch."));
+    }
+
+    /** Called on the client thread by {@link LinkServer} when a watch connection closes. */
+    static void watchClosed(WatchSession session) {
+        if (pendingWatch == session) pendingWatch = null;
+        if (watch != session) return;
+        watch = null;
+        if (active != null && active.watch == session) active.disconnected = true;
+        say(Component.literal("flang watch ended."));
+    }
+
     private static MutableComponent button(String text, String command, ChatFormatting color) {
         return Component.literal(text).withStyle(Style.EMPTY.withColor(color).withUnderlined(true)
                 .withClickEvent(new ClickEvent.SuggestCommand(command)));
     }
 
     private static void accept() {
+        if (pendingWatch != null) {
+            WatchSession session = pendingWatch;
+            pendingWatch = null;
+            startWatch(session);
+            return;
+        }
         if (pending == null) {
             say(Component.literal("Nothing is waiting for approval."));
             return;
@@ -120,7 +210,10 @@ public final class FlangLink implements ClientModInitializer {
     }
 
     private static void cancel() {
-        if (pending != null) {
+        if (pendingWatch != null) {
+            pendingWatch.stop("cancelled in game");
+            pendingWatch = null;
+        } else if (pending != null) {
             pending.fail("cancelled in game");
             pending = null;
         } else if (active != null) {
@@ -136,7 +229,9 @@ public final class FlangLink implements ClientModInitializer {
         String where = DEV.known()
                 ? "code area origin x=" + DEV.originX + " z=" + DEV.originZ + ", floor y=" + DEV.floorY + ", width " + DEV.codeWidth
                 : "code area unknown (it is detected when you enter dev mode)";
-        String job = active != null ? "placing " + active.source : pending != null ? "waiting for /flang accept" : "idle";
+        String job = active != null ? "placing " + active.source
+                : pending != null || pendingWatch != null ? "waiting for /flang accept" : "idle";
+        if (watch != null) job += "; watching " + watch.source;
         say(Component.literal(where + "; " + job + (trusted ? "; trusted" : "")));
     }
 
@@ -145,6 +240,11 @@ public final class FlangLink implements ClientModInitializer {
             pending.fail("not accepted within a minute");
             say(Component.literal("Placement request expired."));
             pending = null;
+        }
+        if (pendingWatch != null && ++pendingTicks > 20 * 60) {
+            pendingWatch.stop("not accepted within a minute");
+            say(Component.literal("flang watch request expired."));
+            pendingWatch = null;
         }
         if (active != null) {
             try {

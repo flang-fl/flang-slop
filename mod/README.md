@@ -43,11 +43,33 @@ API. It works alongside CodeClient.
 `flang place --no-replace FILE.df.json` keeps existing lines and places new
 copies beside them.
 
+### Only changed templates
+
+flang remembers each template it placed (per `.df.json`, in the user cache
+directory, e.g. `~/.cache/flang/placed/`). A template that hasn't changed
+since then is sent with `skip_if_present`: the mod skips it if its line is
+on the plot, and places it if not (after a plot clear, say). `--all` places
+everything.
+
+A line flang placed whose template is gone from the list (a deleted
+function or event) is removed: the mod sneak-breaks it. Only lines flang
+remembers placing are removed, never ones you built by hand.
+
+### Watching
+
+`flang watch FILE.fl` (`just watch` in a game folder) keeps one connection
+open. You approve it once in chat, the mod puts you in dev mode, and a note
+in the bottom-right corner shows the status and how to stop. After each save of a `.fl`
+file in FILE's folder, flang rebuilds and sends only the changed templates.
+Build errors print in the terminal, and the note says the build failed. Stop
+it with Ctrl-C, or `/flang stop` in game.
+
 ## Commands
 
 | Command | |
 |---|---|
 | `/flang accept` / `/flang cancel` | answer a pending request, or cancel a running one |
+| `/flang stop` | stop `flang watch` |
 | `/flang trust` / `/flang untrust` | accept requests without asking until the game restarts |
 | `/flang status` | the detected code area and current job |
 | `/flang width <blocks>` | set the code area width (20 by default; 300 on Mega plots) |

@@ -16,8 +16,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Line-delimited JSON over a localhost TCP socket. Each connection sends one
- * request line and receives event lines until a `done` or `error` event.
+ * Line-delimited JSON over a localhost TCP socket. A `place` connection sends
+ * one request line and receives event lines until a `done` or `error` event.
+ * A `watch` connection stays open: after a `watching` event it sends `place`
+ * and `status` lines, and receives the events of each placement, until either
+ * side closes it (a `stopped` event comes first when the game ends it).
  */
 final class LinkServer {
     private LinkServer() {}
@@ -49,11 +52,16 @@ final class LinkServer {
             try {
                 JsonObject request = JsonParser.parseString(line).getAsJsonObject();
                 String type = request.has("type") ? request.get("type").getAsString() : "";
+                if (type.equals("watch")) {
+                    String source = request.has("source") ? request.get("source").getAsString() : "flang";
+                    watch(socket, in, out, new WatchSession(source));
+                    return;
+                }
                 if (!type.equals("place")) {
                     write(out, PlaceJob.event("error", "message", "unknown request type `" + type + "`"));
                     return;
                 }
-                job = PlaceJob.fromJson(request);
+                job = PlaceJob.fromJson(request, new java.util.concurrent.LinkedBlockingQueue<>());
             } catch (RuntimeException e) {
                 write(out, PlaceJob.event("error", "message", "bad request: " + e.getMessage()));
                 return;
@@ -80,6 +88,52 @@ final class LinkServer {
             }
         } catch (IOException | InterruptedException e) {
             FlangLink.LOG.warn("flang link connection ended: {}", e.toString());
+        }
+    }
+
+    private static void watch(Socket socket, BufferedReader in, Writer out, WatchSession session) throws IOException {
+        Thread writer = new Thread(() -> {
+            try {
+                while (!session.closed) {
+                    JsonObject event = session.events.poll(1, TimeUnit.SECONDS);
+                    if (event == null) continue;
+                    write(out, event);
+                    if (event.get("event").getAsString().equals("stopped")) break;
+                }
+            } catch (IOException | InterruptedException e) {
+                FlangLink.LOG.warn("flang watch connection ended: {}", e.toString());
+            }
+            // Unblocks the reader below.
+            try { socket.close(); } catch (IOException ignored) {}
+        }, "flang-link watch writer");
+        writer.setDaemon(true);
+        writer.start();
+        Minecraft.getInstance().execute(() -> FlangLink.offerWatch(session));
+        try {
+            String line;
+            while ((line = in.readLine()) != null) {
+                try {
+                    JsonObject request = JsonParser.parseString(line).getAsJsonObject();
+                    String type = request.has("type") ? request.get("type").getAsString() : "";
+                    switch (type) {
+                        case "place" -> {
+                            PlaceJob job = PlaceJob.fromJson(request, session.events);
+                            job.watch = session;
+                            Minecraft.getInstance().execute(() -> FlangLink.offer(job));
+                        }
+                        case "status" -> session.setStatus(request.get("text").getAsString(),
+                                request.has("error") && request.get("error").getAsBoolean());
+                        default -> session.events.add(PlaceJob.event("error", "message", "unknown request type `" + type + "`"));
+                    }
+                } catch (RuntimeException e) {
+                    session.events.add(PlaceJob.event("error", "message", "bad request: " + e.getMessage()));
+                }
+            }
+        } catch (IOException e) {
+            // The socket was closed: by the command exiting, or by the writer after `stopped`.
+        } finally {
+            session.closed = true;
+            Minecraft.getInstance().execute(() -> FlangLink.watchClosed(session));
         }
     }
 

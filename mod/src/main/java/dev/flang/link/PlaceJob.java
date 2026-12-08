@@ -45,6 +45,10 @@ final class PlaceJob {
         ItemStack item;
         BlockPos pos;
         boolean replacing;
+        /** Unchanged since flang last placed it: skip it when its line is already there. */
+        boolean skipIfPresent;
+        /** A line flang placed whose template is gone: break it and place nothing. */
+        boolean remove;
     }
 
     private enum Phase { ENSURE_DEV, WAIT_DEV, PLAN, MOVE, BREAK, WAIT_BREAK, PLACE, WAIT_PLACE, DONE }
@@ -55,7 +59,10 @@ final class PlaceJob {
     final String source;
     final boolean replace;
     final List<Template> templates = new ArrayList<>();
-    final LinkedBlockingQueue<JsonObject> events = new LinkedBlockingQueue<>();
+    /** Events back to the flang command; a watch session's queue for its jobs. */
+    final LinkedBlockingQueue<JsonObject> events;
+    /** The watch session that sent this job, or null for a one-off placement. */
+    WatchSession watch;
     volatile boolean disconnected;
     String lastServerMessage = "";
 
@@ -65,18 +72,22 @@ final class PlaceJob {
     private int attempts;
     private int placed;
     private int replaced;
+    private int unchanged;
+    private int removed;
     private boolean finished;
     private ItemStack[] inventoryBefore;
 
-    private PlaceJob(String source, boolean replace) {
+    private PlaceJob(String source, boolean replace, LinkedBlockingQueue<JsonObject> events) {
         this.source = source;
         this.replace = replace;
+        this.events = events;
     }
 
-    static PlaceJob fromJson(JsonObject request) {
+    static PlaceJob fromJson(JsonObject request, LinkedBlockingQueue<JsonObject> events) {
         PlaceJob job = new PlaceJob(
                 request.has("source") ? request.get("source").getAsString() : "flang",
-                !request.has("replace") || request.get("replace").getAsBoolean());
+                !request.has("replace") || request.get("replace").getAsBoolean(),
+                events);
         for (JsonElement element : request.getAsJsonArray("templates")) {
             JsonObject t = element.getAsJsonObject();
             Template template = new Template();
@@ -84,7 +95,19 @@ final class PlaceJob {
             template.sign0 = t.get("sign0").getAsString();
             template.sign1 = t.get("sign1").getAsString();
             template.item = templateItem(t.get("display_name").getAsString(), t.get("template_data").getAsString());
+            template.skipIfPresent = t.has("skip_if_present") && t.get("skip_if_present").getAsBoolean();
             job.templates.add(template);
+        }
+        if (request.has("remove")) {
+            for (JsonElement element : request.getAsJsonArray("remove")) {
+                JsonObject t = element.getAsJsonObject();
+                Template template = new Template();
+                template.label = t.get("label").getAsString();
+                template.sign0 = t.get("sign0").getAsString();
+                template.sign1 = t.get("sign1").getAsString();
+                template.remove = true;
+                job.templates.add(template);
+            }
         }
         if (job.templates.isEmpty()) throw new IllegalArgumentException("no templates");
         return job;
@@ -138,7 +161,7 @@ final class PlaceJob {
         var inv = player.getInventory();
         inventoryBefore = new ItemStack[36];
         for (int i = 0; i < 36; i++) inventoryBefore[i] = inv.getItem(i).copy();
-        FlangLink.say(Component.literal("Placing " + templates.size() + " template(s) from " + source + "…"));
+        if (watch == null) FlangLink.say(Component.literal("Placing " + templates.size() + " template(s) from " + source + "…"));
     }
 
     void tick(Minecraft mc) {
@@ -192,13 +215,19 @@ final class PlaceJob {
             case WAIT_BREAK -> {
                 Template t = templates.get(index);
                 if (level.getBlockState(t.pos).isAir() && DevArea.signLines(level, t.pos.west()) == null) {
+                    if (t.remove) {
+                        removed++;
+                        events.add(removedEvent(t, false));
+                        next();
+                        return;
+                    }
                     phase = Phase.PLACE;
                     attempts = 0;
                 } else if (++timer > 60) {
                     if (++attempts < 2) {
                         phase = Phase.BREAK;
                     } else {
-                        fail("could not remove the old `" + t.label + "` line at " + t.pos.toShortString() + serverHint());
+                        fail("could not remove the " + (t.remove ? "deleted" : "old") + " `" + t.label + "` line at " + t.pos.toShortString() + serverHint());
                         cleanup();
                     }
                 }
@@ -254,9 +283,31 @@ final class PlaceJob {
         if (!found) {
             progress("could not find the code area's border; using the dev spawn");
         }
-        Map<String, BlockPos> existing = replace ? dev.scanLines(level) : Map.of();
+        boolean anySkips = templates.stream().anyMatch(t -> t.skipIfPresent || t.remove);
+        Map<String, BlockPos> existing = replace || anySkips ? dev.scanLines(level) : Map.of();
         Set<BlockPos> taken = new HashSet<>();
+        // Deleted lines: break the ones still there.
+        templates.removeIf(t -> {
+            if (!t.remove) return false;
+            BlockPos old = existing.get(DevArea.key(t.sign0, t.sign1));
+            if (old == null || !taken.add(old)) {
+                events.add(removedEvent(t, true));
+                return true;
+            }
+            t.pos = old;
+            return false;
+        });
+        // Unchanged templates whose line is there need nothing.
+        templates.removeIf(t -> {
+            if (!t.skipIfPresent) return false;
+            BlockPos old = existing.get(DevArea.key(t.sign0, t.sign1));
+            if (old == null) return false;
+            taken.add(old);
+            unchanged++;
+            return true;
+        });
         for (Template t : templates) {
+            if (!replace || t.remove) continue;
             BlockPos old = existing.get(DevArea.key(t.sign0, t.sign1));
             if (old != null && taken.add(old)) {
                 t.pos = old;
@@ -274,9 +325,27 @@ final class PlaceJob {
             taken.add(free);
         }
         long replacing = templates.stream().filter(t -> t.replacing).count();
-        progress("replacing " + replacing + " line(s), placing " + (templates.size() - replacing) + " new");
+        long removing = templates.stream().filter(t -> t.remove).count();
+        progress("replacing " + replacing + " line(s), placing " + (templates.size() - replacing - removing) + " new"
+                + (removing > 0 ? ", removing " + removing : "")
+                + (unchanged > 0 ? ", " + unchanged + " unchanged" : ""));
         index = 0;
+        if (templates.isEmpty()) {
+            finish();
+            return;
+        }
         startTemplate();
+    }
+
+    private JsonObject removedEvent(Template t, boolean missing) {
+        JsonObject e = event("removed", "label", t.label);
+        e.addProperty("missing", missing);
+        if (t.pos != null) {
+            e.addProperty("x", t.pos.getX());
+            e.addProperty("y", t.pos.getY());
+            e.addProperty("z", t.pos.getZ());
+        }
+        return e;
     }
 
     private void startTemplate() {
@@ -291,14 +360,24 @@ final class PlaceJob {
             startTemplate();
             return;
         }
+        finish();
+    }
+
+    private void finish() {
         cleanup();
         finished = true;
         phase = Phase.DONE;
         JsonObject done = event("done", null, null);
         done.addProperty("placed", placed);
         done.addProperty("replaced", replaced);
+        done.addProperty("unchanged", unchanged);
+        done.addProperty("removed", removed);
         events.add(done);
-        FlangLink.say(Component.literal("Placed " + placed + " and replaced " + replaced + " line(s) from " + source + "."));
+        if (watch == null) {
+            FlangLink.say(Component.literal("Placed " + placed + " and replaced " + replaced + " line(s) from " + source
+                    + (removed > 0 ? "; removed " + removed : "")
+                    + (unchanged > 0 ? "; " + unchanged + " unchanged." : ".")));
+        }
     }
 
     /** Fly within reach of the current template's position, at most {@value #STEP} blocks per tick. */
@@ -310,7 +389,7 @@ final class PlaceJob {
         player.getAbilities().flying = true;
         player.setDeltaMovement(Vec3.ZERO);
         if (player.getEyePosition().distanceTo(Vec3.atCenterOf(t.pos)) <= reach) {
-            phase = t.replacing ? Phase.BREAK : Phase.PLACE;
+            phase = t.replacing || t.remove ? Phase.BREAK : Phase.PLACE;
             return;
         }
         if (++timer > 400) {

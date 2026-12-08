@@ -31,6 +31,10 @@ flate2 = "1.1.11"
 base64 = "0.23.1"
 # Sending templates to the CodeClient mod's local WebSocket API.
 tungstenite = "0.30"
+# `flang watch`: file-change events, debounced so one save is one rebuild.
+notify-debouncer-mini = "0.8.0"
+# Where to remember the templates last placed (the user's cache directory).
+dirs = "7.0.0"
 
 [dev-dependencies]
 tempfile = "=3.27.0"
