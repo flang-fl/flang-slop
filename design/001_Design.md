@@ -117,6 +117,7 @@
 - A `dyn` type implements its traits and their supertraits, so it can be passed where `impl Trait` is expected. [Question 122, answer A](122_Dyn_implements_its_trait.md)
 - A `dyn` of a trait with parameters writes them as usual and must give every associated type, as in `dyn Source(Item = DfNum)`; only implementations with those associated types convert. [Question 123, answer A](123_Trait_parameters_in_dyn.md)
 - A `-> impl Trait` function returns one concrete type from every return, and all of its results share that hidden type; results of different types need `dyn Trait`. Naming the hidden type remains open. [Question 124, answer A with qualification](124_Identity_of_impl_Trait_results.md)
+- On DiamondFire, a function compiled once per `comp` argument or `impl Trait` argument type is named after those arguments in flang syntax, in parameter order: `try_cast(Dash)`, `pad(5)`. Names are not shortened, and a function with neither kind of parameter keeps its plain name. [Question 125, answer B](125_Names_of_specialized_functions.md)
 - A trait's type parameters are chosen by its users; a type fixed by each implementation, such as an operator's result, is an associated type, unique for a given implementing type and parameters. [Question 093, answer A](093_Trait_parameters_and_result_types.md)
 - A trait may require other traits; implementing it requires separate implementations of each, and code using it may use their members. The std's total order requires total equality and the partial order. [Question 094, answer A](094_Supertraits.md)
 - An implementation of a trait for a type must live in the trait's file, the type's file, or the file of a type used as one of the trait's arguments (orphan rule, as Rust's RFC 2451). [Question 095, answer A with qualification](095_Who_may_implement_a_trait_for_a_type.md)
@@ -258,5 +259,6 @@
 - [122: Does `dyn Trait` implement `Trait`?](122_Dyn_implements_its_trait.md)
 - [123: Can a trait with parameters or associated types be `dyn`?](123_Trait_parameters_in_dyn.md)
 - [124: Are two results of one `-> impl Trait` function the same type?](124_Identity_of_impl_Trait_results.md)
+- [125: What is the DiamondFire function called when one flang function compiles to several?](125_Names_of_specialized_functions.md)
 
 Decisions made in the question files will be reflected here as the language takes shape.

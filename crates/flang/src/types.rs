@@ -45,6 +45,10 @@ pub enum Ty {
     DfAny,
     Struct(u32),
     Union(u32),
+    /// The type of an `impl Trait` parameter inside one specialization
+    /// (Question 113): index into `Compiler::opaques`. Its values are those of
+    /// a concrete type, but only the bound traits' members apply to them.
+    Opaque(u32),
     /// Compiler object passed in `BuildContext.DiamondFire`.
     DfTarget,
     /// Compiler object passed in `BuildContext.Native`.
@@ -115,6 +119,14 @@ pub struct ImplInfo {
     pub supers: Vec<(u32, Vec<Ty>)>,
     pub supers_checked: bool,
     pub span: Span,
+}
+
+/// The hidden type of one `impl Trait` parameter (Question 113), for one
+/// concrete argument type.
+pub struct OpaqueInfo {
+    pub concrete: Ty,
+    /// `impl Shape`, as written.
+    pub name: String,
 }
 
 /// An `impl` block whose trait and type are not evaluated yet.
@@ -230,6 +242,9 @@ pub enum Val {
     Builtin(&'static str, Box<Val>),
     /// A compile-time list (Question 101).
     List(Ty, Rc<Vec<Val>>),
+    /// A value seen through an `impl Trait` parameter (Question 113): the
+    /// `Ty::Opaque` type and the concrete value.
+    Opaque(Ty, Box<Val>),
 }
 
 impl Val {
@@ -242,6 +257,7 @@ impl Val {
             Val::Struct(_, fields) => fields.iter().any(Val::is_runtime),
             Val::RtUnion(..) => true,
             Val::Union(_, _, Some(p)) => p.is_runtime(),
+            Val::Opaque(_, v) => v.is_runtime(),
             _ => false,
         }
     }
@@ -255,6 +271,7 @@ impl Val {
         match self {
             Val::Struct(_, fields) => fields.iter().all(Val::is_comp_known),
             Val::Union(_, _, Some(p)) => p.is_comp_known(),
+            Val::Opaque(_, v) => v.is_comp_known(),
             v => !v.is_runtime() || v.is_constant_item(),
         }
     }

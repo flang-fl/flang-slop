@@ -1211,3 +1211,177 @@ fn enums_store_their_values() {
     fails("comp E = enum DfString { A = \"a\"; }; fn level(v: DfString) -> DfNum { match v { .A => 5 } }
         fn h(e: df.events.Chat) { e.player().send(\"{level(e.message())}\"); }", "give it the enum type `E`");
 }
+
+const SHAPES: &str = "comp Shape = trait { fn area(self: Self) -> DfNum; inline fn double_area(self: Self) -> DfNum { area(self) * 2 } };
+comp Circle = struct {
+    r: DfNum,
+    impl Shape { fn area(self: Self) -> DfNum { self.r * self.r * 3 } }
+};
+comp Rect = struct {
+    w: DfNum,
+    h: DfNum,
+    impl Shape { fn area(self: Self) -> DfNum { self.w * self.h } }
+};";
+
+/// Question 113: `impl Trait` parameters are specialized per argument type.
+#[test]
+fn impl_trait_parameters() {
+    let lines = handler(&format!(
+        "{SHAPES}
+        fn describe(p: df.Player, s: impl Shape) {{
+            p.send(\"{{s.area()}} {{s.double_area()}} {{s.(Shape).area()}}\");
+        }}
+        // Passed on: `describe` sees a `Circle` either way.
+        fn relay(p: df.Player, s: impl Shape) {{ describe(p, s); }}
+        fn h(e: df.events.Join) {{
+            describe(e.player(), Circle {{ r = df.random(1, 2) }});
+            describe(e.player(), Rect {{ w = 2, h = df.random(1, 3) }});
+            describe(e.player(), Circle {{ r = 4 }});
+            relay(e.player(), Circle {{ r = 5 }});
+        }}"
+    ))
+    .unwrap_or_else(|e| panic!("{e}"));
+    let names: Vec<_> = lines.iter().map(|l| l.name.as_str()).collect();
+    // One specialization per concrete type, not per call or per path, named
+    // after it (Question 125).
+    assert_eq!(names.iter().filter(|n| n.starts_with("describe")).count(), 2, "{names:?}");
+    for want in ["describe(Circle)", "describe(Rect)", "relay(Circle)", "Circle.area", "Rect.area"] {
+        assert!(names.contains(&want), "missing `{want}` in {names:?}");
+    }
+}
+
+/// Operators, required traits, nesting and `Self` results through `impl Trait`.
+#[test]
+fn impl_trait_operators_and_nesting() {
+    let lines = handler(&format!(
+        "{V2}
+        comp Named = trait: df.Equality {{ fn label(self: Self) -> DfString; }};
+        impl Named for V2 {{ fn label(self: Self) -> DfString {{ \"v2\" }} }}
+        fn sum3(a: impl df.Add + df.Mul(DfNum)) -> DfNum {{
+            let b = a + a * 2;
+            show(b)
+        }}
+        fn show(x: impl df.Add) -> DfNum {{ let y = x + x; 1 }}
+        fn same(n: impl Named) -> bool {{ n == n && n.label() == \"v2\" }}
+        fn h(e: df.events.Join) {{
+            let v = V2 {{ x = df.random(1, 2), y = 1 }};
+            let k = sum3(v);
+            if same(v) {{ e.player().send(\"{{k}}\"); }}
+        }}"
+    ))
+    .unwrap_or_else(|e| panic!("{e}"));
+    let names: Vec<_> = lines.iter().map(|l| l.name.as_str()).collect();
+    for want in ["sum3(V2)", "show(V2)", "same(V2)", "V2.add"] {
+        assert!(names.contains(&want), "missing `{want}` in {names:?}");
+    }
+}
+
+#[test]
+fn impl_trait_errors() {
+    let call = |f: &str, arg: &str| format!("{SHAPES}\n{f}\nfn h(e: df.events.Join) {{ let x = {arg}; }}");
+    // The argument's type must implement the bound.
+    fails(&call("fn f(s: impl Shape) -> DfNum { s.area() }", "f(df.num(1))"), "`DfNum` does not implement `Shape`, which parameter `s` of `f` requires");
+    // Only the trait's members are visible inside.
+    fails(&call("fn f(s: impl Shape) -> DfNum { s.r }", "f(Circle { r = 1 })"), "`impl Shape` has no field `r`");
+    fails(&call("comp Circle2 = struct { r: DfNum, fn grow(self: Self) -> DfNum { self.r } impl Shape { fn area(self: Self) -> DfNum { self.r } } };\nfn f(s: impl Shape) -> DfNum { s.grow() }", "f(Circle2 { r = 1 })"), "`impl Shape` has no member `grow`");
+    // A hidden type is not its concrete type.
+    fails(&call("fn take(c: Circle) -> DfNum { c.r }\nfn f(s: impl Shape) -> DfNum { take(s) }", "f(Circle { r = 1 })"), "expected `Circle`, found `impl Shape`");
+    // Two `impl Trait` parameters are different types, even for one argument type.
+    fails(&format!("{V2}\nfn f(a: impl df.Add, b: impl df.Add) -> DfNum {{ let c = a + b; 1 }}\nfn h(e: df.events.Join) {{ let v = V2 {{ x = 1, y = 2 }}; let k = f(v, v); }}"), "no `+` for `impl Add` and `impl Add`");
+    // Not allowed outside parameters (yet).
+    fails(&call("fn f() -> impl Shape { Circle { r = 1 } }", "f()"), "results (`-> impl Trait`) are decided but not implemented yet");
+    fails(&call("fn f() -> DfNum { let s: impl Shape = Circle { r = 1 }; 1 }", "f()"), "`impl Trait` can only be a parameter's type here");
+}
+
+/// Question 125: specializations are named after their `comp` and
+/// `impl Trait` arguments; other functions keep their plain names.
+#[test]
+fn specialization_names() {
+    let lines = handler(&format!(
+        "{SHAPES}
+        fn shout(comp times: i32, comp word: str, p: df.Player) {{ @for i in 0..times {{ p.send(word); }} }}
+        fn pair(a: impl Shape, comp k: i32, b: impl Shape) -> DfNum {{ a.area() + b.area() * df.num(k) }}
+        fn plain(p: df.Player) {{ p.send(\"hi\"); }}
+        fn h(e: df.events.Join) {{
+            shout(2, \"hey\", e.player());
+            shout(3, \"hey\", e.player());
+            let x = pair(Circle {{ r = 1 }}, 4, Rect {{ w = 1, h = 2 }});
+            plain(e.player());
+        }}"
+    ))
+    .unwrap_or_else(|e| panic!("{e}"));
+    let names: Vec<_> = lines.iter().map(|l| l.name.as_str()).collect();
+    for want in ["shout(2, \"hey\")", "shout(3, \"hey\")", "pair(Circle, 4, Rect)", "plain"] {
+        assert!(names.contains(&want), "missing `{want}` in {names:?}");
+    }
+}
+
+/// Review of Question 125: `%` would be read as a DiamondFire text code
+/// (`%default`, `%var(...)`) in a Call Function name, so names never hold it.
+#[test]
+fn specialization_names_have_no_percent() {
+    let lines = handler(
+        "fn shout(comp word: str, p: df.Player) { p.send(word); }
+        fn h(e: df.events.Join) { shout(\"%default hi\", e.player()); }",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let names: Vec<_> = lines.iter().map(|l| l.name.as_str()).collect();
+    assert!(names.iter().all(|n| !n.contains('%')), "{names:?}");
+    assert!(names.contains(&"shout(\"％default hi\")"), "{names:?}");
+    // The call uses the same name as the function it calls.
+    let out = text(&lines);
+    assert!(!out.contains("%default hi\\\")"), "{out}");
+}
+
+/// Review of Question 125: types made by a generic constructor are named as
+/// flang writes them, and strings inside structs keep their quotes.
+#[test]
+fn specialization_names_use_flang_syntax() {
+    let lines = handler(&format!(
+        "{SHAPES}
+        comp Cfg = struct {{ a: i32, b: str }};
+        fn none(comp T: type) -> DfNum {{ 1 }}
+        fn cfg(comp c: Cfg, p: df.Player) {{ p.send(c.b); }}
+        fn h(e: df.events.Join) {{
+            let x = none(df.Option(DfNum));
+            let y = none(df.Option(df.Option(Circle)));
+            let z = none(DfList(df.Option(DfString)));
+            cfg(Cfg {{ a = 1, b = \"x y\" }}, e.player());
+        }}"
+    ))
+    .unwrap_or_else(|e| panic!("{e}"));
+    let names: Vec<_> = lines.iter().map(|l| l.name.as_str()).collect();
+    for want in [
+        "none(df.Option(DfNum))",
+        "none(df.Option(df.Option(Circle)))",
+        "none(DfList(df.Option(DfString)))",
+        "cfg(Cfg { a = 1, b = \"x y\" })",
+    ] {
+        assert!(names.contains(&want), "missing `{want}` in {names:?}");
+    }
+    assert!(names.iter().all(|n| !n.contains("<anonymous")), "{names:?}");
+}
+
+/// `comp x: impl Trait` (Question 028) is not implemented: rejected whether
+/// or not the binding is used.
+#[test]
+fn comp_impl_trait_binding_is_rejected() {
+    fails(&format!("{SHAPES}\ncomp api: impl Shape = Circle {{ r = 1 }};\nfn h(e: df.events.Join) {{ }}"), "Question 028");
+}
+
+/// Completion through an `impl Trait` value offers the traits' members.
+#[test]
+fn analysis_completes_impl_trait_members() {
+    let src = format!(
+        "comp df = @import(\"df\");
+        {SHAPES}
+        fn f(s: impl Shape) -> DfNum {{ s.{} }}
+        fn h(e: df.events.Join) {{ let k = f(Circle {{ r = 1 }}); }}
+        {BUILD}",
+        flang::sema::COMPLETION_SENTINEL
+    );
+    let (a, _) = analyze_src(&src);
+    let labels: Vec<_> = a.compiler.completion.expect("completion reached").into_iter().map(|c| c.label).collect();
+    assert!(labels.contains(&"area".to_owned()) && labels.contains(&"double_area".to_owned()), "{labels:?}");
+    assert!(!labels.contains(&"r".to_owned()), "{labels:?}");
+}

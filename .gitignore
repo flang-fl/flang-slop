@@ -10,3 +10,4 @@
 /mod/.gradle/
 # The diving game: private, not part of the open-source repo.
 /richer/
+.DS_Store

@@ -1,0 +1,132 @@
+// Spellbook: a test of `impl Trait` parameters (Question 113).
+// Joining gives you a wand. Holding it, right-click casts Dash, left-click
+// casts Mend, sneaking casts a combo (Leap, then Dash), and jumping regains
+// mana. (Minecraft sends no right-click in the air with an empty hand.)
+// Build with `flang build examples/spellbook.fl --place` (or `--send`).
+comp df = @import("df");
+
+comp mana = df.PerPlayer(DfNum) { name = "mana", saved = false };
+comp max_mana = df.num(20);
+
+// Every spell has a name, a mana cost and an effect. `describe` has a
+// default, so spells only write it if they want to.
+comp Spell = trait {
+    fn name(self: Self) -> DfString;
+    fn cost(self: Self) -> DfNum;
+    fn cast(self: Self, p: df.Player);
+    inline fn describe(self: Self) -> DfString { "{name(self)} ({cost(self)} mana)" }
+};
+
+comp Dash = struct {
+    power: DfNum,
+    impl Spell {
+        fn name(self: Self) -> DfString { "Dash" }
+        fn cost(self: Self) -> DfNum { self.power * 2 }
+        fn cast(self: Self, p: df.Player) {
+            // Flat, so looking down at a block does not push you into it.
+            p.launch_up(0.4);
+            p.launch_forward_flat(self.power);
+            p.play_sound(df.sound("entity.blaze.shoot"));
+        }
+    }
+};
+
+comp Mend = struct {
+    amount: DfNum,
+    impl Spell {
+        fn name(self: Self) -> DfString { "Mend" }
+        fn cost(self: Self) -> DfNum { 3 }
+        fn cast(self: Self, p: df.Player) {
+            p.heal(self.amount);
+            p.play_sound(df.sound("block.amethyst_block.chime"));
+        }
+    }
+};
+
+comp Leap = struct {
+    height: DfNum,
+    impl Spell {
+        fn name(self: Self) -> DfString { "Leap" }
+        fn cost(self: Self) -> DfNum { self.height }
+        fn cast(self: Self, p: df.Player) {
+            p.launch_up(self.height);
+            p.play_sound(df.sound("entity.rabbit.jump"));
+        }
+    }
+};
+
+// Takes any spell. flang compiles one copy per spell type (`try_cast`,
+// `try_cast 2`, ...), and inside it `spell` offers only `Spell`'s members:
+// `spell.power` would be an error, even when it is a `Dash`.
+fn try_cast(p: df.Player, spell: impl Spell) {
+    let cost = spell.cost();
+    if mana.get(p) < cost {
+        p.send("<red>Not enough mana for {spell.describe()}; you have {mana.get(p)}.");
+        p.play_sound(df.sound("block.note_block.bass"));
+    } else {
+        mana.sub(p, cost);
+        spell.cast(p);
+        p.send("<light_purple>Cast {spell.name()}!");
+        show(p);
+    }
+}
+
+// Two `impl Spell` parameters are separate types, so the two spells may be
+// different.
+fn combo(p: df.Player, first: impl Spell, second: impl Spell) {
+    p.send("<gold>Combo: {first.name()} + {second.name()}");
+    try_cast(p, first);
+    df.wait(10);
+    try_cast(p, second);
+}
+
+fn show(p: df.Player) {
+    p.action_bar("<aqua>Mana: {mana.get(p)}/{max_mana}");
+}
+
+fn on_join(e: df.events.Join) {
+    let p = e.player();
+    mana.set(p, max_mana);
+    let mut wand = df.item("blaze_rod");
+    wand.set_name("<gold><b>Wand");
+    wand.add_lore_line("<gray>Right-click: Dash");
+    wand.add_lore_line("<gray>Left-click: Mend");
+    wand.add_lore_line("<gray>Sneak: Leap + Dash");
+    p.clear_inventory();
+    p.give(wand);
+    p.send("<gold>Spellbook! <gray>Right-click: Dash. Left-click: Mend. Sneak: combo. Jump: regain mana.");
+    show(p);
+}
+
+fn on_right_click(e: df.events.RightClick) {
+    try_cast(e.player(), Dash { power = 2 });
+}
+
+fn on_left_click(e: df.events.LeftClick) {
+    try_cast(e.player(), Mend { amount = 4 });
+}
+
+fn on_sneak(e: df.events.Sneak) {
+    combo(e.player(), Leap { height = 2 }, Dash { power = 1 });
+}
+
+fn on_jump(e: df.events.Jump) {
+    let p = e.player();
+    if mana.get(p) < max_mana {
+        mana.add(p, 1);
+        show(p);
+    }
+}
+
+comp build = comp fn(ctx: BuildContext) {
+    match ctx {
+        .DiamondFire(plot) => {
+            plot.handle(on_join);
+            plot.handle(on_right_click);
+            plot.handle(on_left_click);
+            plot.handle(on_sneak);
+            plot.handle(on_jump);
+        }
+        .Native(_) => @compile_error("Spellbook only runs on DiamondFire"),
+    }
+}

@@ -264,6 +264,9 @@ pub enum ExprKind {
     UnionType(Rc<UnionDecl>),
     EnumType(Rc<EnumDecl>),
     TraitType(Rc<TraitDecl>),
+    /// `impl A + B`: as a parameter type, an unnamed type parameter bounded by
+    /// the traits (Question 113).
+    ImplTrait(Vec<Expr>),
     Builtin(Ident, Vec<Expr>),
     Dfir(Box<DfirExpr>),
 }

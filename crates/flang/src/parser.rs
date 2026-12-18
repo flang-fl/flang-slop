@@ -121,15 +121,20 @@ impl Parser {
             }
             let name = self.ident()?;
             let ty = if self.eat(&Tok::Colon) { Some(self.expr_no_struct()?) } else { None };
+            // Rejected here, whether or not the binding is used: the sema
+            // only evaluates a binding's type when something reads it.
+            if let Some(t) = &ty
+                && matches!(t.kind, ExprKind::ImplTrait(_))
+            {
+                return Err(Diag::error(
+                    t.span,
+                    "`comp name: impl Trait` is decided (Question 028) but not implemented yet; leave the type out, or name the concrete type",
+                ));
+            }
             self.expect(Tok::Eq, "`=`")?;
             let mut value = self.expr()?;
-            if let ExprKind::Fn(decl) = &value.kind
-                && decl.name.is_none() {
-                    // Give anonymous function bindings their binding name for diagnostics/output.
-                    let mut renamed = clone_fn(decl);
-                    renamed.name = Some(name.name.clone());
-                    value.kind = ExprKind::Fn(Rc::new(renamed));
-                }
+            // Give anonymous function bindings their binding name for diagnostics/output.
+            name_anonymous_fn(&mut value, &name.name);
             if !self.eat(&Tok::Semi) && !ends_with_block(&value) {
                 return Err(Diag::error(self.span(), "expected `;` after `comp` binding"));
             }
@@ -371,6 +376,16 @@ impl Parser {
             Some(Tok::Bang) => Some(UnOp::Not),
             _ => None,
         };
+        if self.is(&Tok::Impl) {
+            // `impl Trait + Other` (Question 113).
+            self.bump();
+            let mut bounds = vec![self.postfix(true)?];
+            while self.eat(&Tok::Plus) {
+                bounds.push(self.postfix(true)?);
+            }
+            let span = start.to(self.prev_span());
+            return Ok(Expr { kind: ExprKind::ImplTrait(bounds), span });
+        }
         if let Some(op) = op {
             self.bump();
             let value = self.unary(no_struct)?;
@@ -974,5 +989,24 @@ fn clone_fn(decl: &FnDecl) -> FnDecl {
         inline: decl.inline,
         ret_mut: decl.ret_mut,
         span: decl.span,
+    }
+}
+
+/// Name an anonymous function bound by `comp name = ...` after its binding,
+/// also when a builtin wraps it (`comp Option = @lang("Option", comp fn ...)`),
+/// so that the types it makes are named `Option(DfNum)` (Question 125).
+fn name_anonymous_fn(value: &mut Expr, name: &str) {
+    match &mut value.kind {
+        ExprKind::Fn(decl) if decl.name.is_none() => {
+            let mut renamed = clone_fn(decl);
+            renamed.name = Some(name.to_owned());
+            value.kind = ExprKind::Fn(Rc::new(renamed));
+        }
+        ExprKind::Builtin(_, args) => {
+            if let Some(last) = args.last_mut() {
+                name_anonymous_fn(last, name);
+            }
+        }
+        _ => {}
     }
 }
